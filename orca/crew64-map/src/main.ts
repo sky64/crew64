@@ -264,6 +264,14 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): void {
   })
   const answer = () => exclusive(() => build(!isOpen()))
   orca.panels.handle('view', answer)
+  // Panels may call neither workspace.list nor workspace.open, so the worker shows the worktree.
+  orca.panels.handle('workspace.open', async ({ path }) => {
+    const { workspaces } = await orca.host.call('workspace.list')
+    const id = workspaces.find((w) => w.path === path)?.id
+    if (!id) return { opened: false }
+    await orca.host.call('workspace.open', { workspaceId: id })
+    return { opened: true }
+  })
   orca.panels.handle('selectPlan', async ({ plan }) => {
     await orca.storage.set(PLAN_KEY, plan)
     return answer()

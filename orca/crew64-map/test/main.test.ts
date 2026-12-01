@@ -395,3 +395,16 @@ test('liveWorkerVerdictDrivesTheRowThroughTheRealSource', async () => {
     assert.equal(v.rows[0].state, 'unknown')
   } finally { await again.worker.deactivate() }
 })
+
+test('workspaceOpenShowsTheWorkspaceOfAWorktreePath', async () => {
+  const { worker, host } = await mount({
+    'workspace.list': { workspaces: [ws('w1', `${REPO}/wt`, 'b', 'b')], truncated: false },
+    'workspace.readContext': { branch: 'b', displayName: 'b', terminals: [] },
+    'workspace.open': { opened: true }
+  })
+  assert.deepEqual(await worker.request('workspace.open', { path: `${REPO}/wt` }), { opened: true })
+  assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'w1' }])
+  assert.deepEqual(await worker.request('workspace.open', { path: '/nowhere' }), { opened: false })
+  assert.equal(host.callsOf('workspace.open').length, 1)
+  assert.deepEqual(worker.refusals, [])
+})

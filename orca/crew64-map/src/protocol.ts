@@ -1,4 +1,4 @@
-// The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
+// The panel <-> worker contract, declared once: src/panel.tsx and src/main.ts both read it.
 export type TaskState = 'waiting' | 'working' | 'blocked' | 'review' | 'done' | 'abandoned' | 'unknown'
 
 /** A value for display: `inferred` marks it `~`, a null value shows `—`. */
@@ -119,10 +119,6 @@ export type PlanRow = {
 
 declare module 'orca' {
   interface PluginRequests {
-    /** The total the worker keeps in storage. */
-    'counter.get': { output: { total: number } }
-    /** Adds `by` to the stored total and answers the new total. */
-    'counter.add': { input: { by: number }; output: { total: number } }
     /**
      * The panel's visibility lease. A mounted panel calls it on setup and every 30 s; the worker
      * treats the panel as open while the newest lease is under 90 s old. While none is, it runs
@@ -135,10 +131,10 @@ declare module 'orca' {
     selectPlan: { input: { plan: string }; output: MapView }
     /** Views another repository (a `candidates` id from `workspace.list`); changes nothing else. */
     selectRepo: { input: { id: string }; output: MapView }
+    /** Shows the Orca workspace of a worktree path; `opened` is false when Orca has none. A panel may call neither `workspace.list` nor `workspace.open`. */
+    'workspace.open': { input: { path: string }; output: { opened: boolean } }
   }
   interface PluginPanelEvents {
-    /** Posted to every open panel after the total changes. */
-    'counter.changed': { total: number }
     /** Posted to every open panel on each refresh. */
     view: MapView
   }
