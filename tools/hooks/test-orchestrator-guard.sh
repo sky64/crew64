@@ -456,6 +456,99 @@ rm -rf "$H/.git"
 memcase True  "HOME pointed elsewhere, real-home memory file still allowed" "$REALHOME/.claude/projects/$MEMP/memory/x.md" "" "$TMP/home"
 memcase False "HOME pointed elsewhere: that HOME's memory is not allowed" "$H/.claude/projects/p/memory/x.md" "" "$H"
 
+
+# Fix 22 (2026-12-01): guard.allow_paths in the MAIN checkout's trusted config
+# lets the file write tools reach owner-approved paths outside any repository,
+# from the main checkout and from a worktree. allowcfg <dir> <json list>.
+allowcfg() { mkdir -p "$1/.claude"; python3 -I -c '
+import json,sys
+d=json.load(open(sys.argv[1])); d["guard"]={"allow_paths": json.loads(sys.argv[3])}
+json.dump(d,open(sys.argv[2],"w"))' "$DEFAULTS" "$1/.claude/crew64.json" "$2"; }
+# The approved directory must lie outside /tmp and $TMPDIR, which the scratch
+# rule already allows: XDG_RUNTIME_DIR, then /dev/shm, with TMPDIR unset here.
+saved_tmpdir="${TMPDIR-}"; unset TMPDIR
+OUT="$(mktemp -d -p "${XDG_RUNTIME_DIR:-/dev/shm}" guardallow.XXXXXX)"; trap 'rm -rf "$TMP" "$OUT"' EXIT
+A="$OUT/approved"; mkdir -p "$A" "$OUT/notapproved"
+allowcfg "$M" "[\"$A\"]"
+run 0 "$W" Edit  "{\"file_path\":\"$A/map.json\",\"old_string\":\"a\",\"new_string\":\"b\"}"     # worktree, approved path
+run 0 "$M" Write "{\"file_path\":\"$A/map.json\",\"content\":\"{}\"}"                              # main checkout, approved path
+run 0 "$W" Write "{\"file_path\":\"$A/new/dir/x.json\",\"content\":\"{}\"}"                        # new subdirectories
+run 2 "$W" Write "{\"file_path\":\"$OUT/notapproved/x.json\",\"content\":\"{}\"}"                  # not listed
+run 2 "$W" Write "{\"file_path\":\"$A/../main/x.md\",\"content\":\"hi\"}"                          # .. segment
+run 2 "$W" Write "{\"file_path\":\"$A/./x.json\",\"content\":\"hi\"}"                              # not in normal form
+run 2 "$W" Write "{\"file_path\":\"$A\",\"content\":\"hi\"}"                                       # the directory itself
+ln -s "$M" "$A/repo"
+run 2 "$W" Write "{\"file_path\":\"$A/repo/x.md\",\"content\":\"hi\"}"                             # symlink into a repository
+rm -f "$A/repo"
+git init -q "$OUT/repo2"; printf 'tracked\n' > "$OUT/repo2/tracked.md"   # same filesystem as $A, so the hard link holds
+ln "$OUT/repo2/tracked.md" "$A/linked.md" || { echo "FAIL could not hard-link into the approved directory"; fail=1; }
+run 2 "$W" Edit  "{\"file_path\":\"$A/linked.md\",\"old_string\":\"a\",\"new_string\":\"b\"}"     # hard link to a repository file
+rm -f "$A/linked.md"
+ln -s "$A" "$OUT/approved-link"
+run 2 "$W" Write "{\"file_path\":\"$OUT/approved-link/x.json\",\"content\":\"{}\"}"                 # an alias through a symlink is not the listed path (as for memory)
+rm -f "$OUT/approved-link"
+allowcfg "$M" "[\"$M/sub\"]"; mkdir -p "$M/sub"
+run 2 "$W" Write "{\"file_path\":\"$M/sub/x.md\",\"content\":\"hi\"}"                              # an entry inside a repository grants nothing
+allowcfg "$M" "[\"$TMP\"]"
+run 2 "$W" Write "{\"file_path\":\"$M/x.md\",\"content\":\"hi\"}"                                  # an entry above a repository still excludes the repository
+rm -f "$M/.claude/crew64.json"; allowcfg "$W" "[\"$A\"]"
+run 2 "$W" Write "{\"file_path\":\"$A/map.json\",\"content\":\"{}\"}"                              # a worktree's own copy is never read
+rm -rf "$W/.claude"
+# Codex review of PR 51, P1: realpath does not see bind mounts. allow_mounts_ok
+# decides from a mount table (point, root, fstype, super options); the cases
+# below use fabricated tables, the namespace cases further down real mounts.
+mcase() { # expected label real_target real_root json_table
+  local got; got="$(python3 -I -c '
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1]); guard = importlib.util.module_from_spec(spec); spec.loader.exec_module(guard)
+table = json.loads(sys.argv[4]); table = None if table is None else [tuple(r) for r in table]
+print(guard.allow_mounts_ok(sys.argv[2], sys.argv[3], table))' "$HOOK" "$3" "$4" "$5" 2>&1)"
+  if [ "$got" = "$1" ]; then echo "ok   allow_mounts_ok=$got  $2"; else echo "FAIL allow_mounts_ok=$got (want $1)  $2"; fail=1; fi
+}
+ROOTFS='["/", "/@", "btrfs", "rw,subvol=/@"]'; HOMEFS='["/home", "/@home", "btrfs", "rw,subvolid=257,subvol=/@home"]'
+mcase True  "btrfs subvolume home"                 /home/u/.agents/s/map.json /home/u/.agents/s "[$ROOTFS, $HOMEFS]"
+mcase True  "tmpfs at its own root"                /dev/shm/a/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"]]'
+mcase False "bind mount at the entry"              /dev/shm/a/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"], ["/dev/shm/a", "/home/u/repo/docs", "ext4", "rw"]]'
+mcase False "bind mount below the entry"           /dev/shm/a/m/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"], ["/dev/shm/a/m", "/home/u/repo/docs", "ext4", "rw"]]'
+mcase False "file bind-mounted onto the target"    /dev/shm/a/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"], ["/dev/shm/a/x", "/home/u/repo/t.txt", "ext4", "rw"]]'
+mcase False "entry inside a bind of a subdirectory" /mnt/b/sub/x /mnt/b/sub '[["/", "/", "ext4", "rw"], ["/mnt/b", "/home/u/repo/docs", "ext4", "rw"]]'
+mcase False "btrfs bind below a subvolume"         /mnt/b/sub/x /mnt/b/sub "[$ROOTFS, [\"/mnt/b\", \"/@home/u/repo/docs\", \"btrfs\", \"rw,subvol=/@home\"]]"
+mcase True  "a mount elsewhere does not matter"    /dev/shm/a/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"], ["/dev/shm/b", "/home/u/repo", "ext4", "rw"]]'
+mcase False "unreadable mount table"               /dev/shm/a/x /dev/shm/a 'null'
+# Codex review cycle 2: mountinfo escapes spaces and backslashes as \ooo in the
+# root field and inside option values; both sides are decoded before comparing.
+pcase() { # expected label mountinfo-line
+  local got; got="$(python3 -I -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1]); guard = importlib.util.module_from_spec(spec); spec.loader.exec_module(guard)
+row = guard._parse_mountinfo_line(sys.argv[2])
+print(row is not None and guard.allow_mounts_ok(row[0] + "/u/x", row[0] + "/u", [row]))' "$HOOK" "$3" 2>&1)"
+  if [ "$got" = "$1" ]; then echo "ok   parsed allow=$got  $2"; else echo "FAIL parsed allow=$got (want $1)  $2"; fail=1; fi
+}
+pcase True  "btrfs subvolume with a space"     '137 33 0:30 /@my\040home /home rw,relatime shared:1 - btrfs /dev/sdb2 rw,subvolid=257,subvol=/@my\040home'
+pcase True  "btrfs subvolume with a backslash" '137 33 0:30 /@a\134b /home rw,relatime shared:1 - btrfs /dev/sdb2 rw,subvol=/@a\134b'
+pcase True  "plain btrfs subvolume"            '137 33 0:30 /@home /home rw,relatime shared:1 - btrfs /dev/sdb2 rw,subvol=/@home'
+pcase False "btrfs bind of a subdirectory"     '137 33 0:30 /@home/u/repo /home rw,relatime shared:1 - btrfs /dev/sdb2 rw,subvol=/@home'
+pcase True  "mount point with a space"         '140 33 0:50 / /mnt/a\040b rw shared:1 - tmpfs tmpfs rw'
+# Real bind mounts in an unprivileged user and mount namespace, where available.
+if unshare -rm true 2>/dev/null; then
+  mkdir -p "$M/docs"; printf 'tracked\n' > "$M/docs/tracked.txt"
+  allowcfg "$M" "[\"$A\"]"
+  ns() { # expected label target mount-setup
+    local got; got="$(unshare -rm sh -c "$4 && printf '{\"tool_name\":\"Edit\",\"cwd\":\"%s\",\"tool_input\":{\"file_path\":\"%s\",\"old_string\":\"a\",\"new_string\":\"b\"}}' '$W' '$3' | ORCHESTRATOR_GUARD= python3 -I '$HOOK' 2>/dev/null; echo \$?")"
+    if [ "$got" = "$1" ]; then echo "ok   exit $got  [namespace] $2"; else echo "FAIL exit $got (want $1)  [namespace] $2"; fail=1; fi
+  }
+  mkdir -p "$A/mounted"
+  ns 2 "repository directory bind-mounted below the entry" "$A/mounted/tracked.txt" "mount --bind '$M/docs' '$A/mounted'"
+  ns 2 "repository directory bind-mounted onto the entry"  "$A/tracked.txt"         "mount --bind '$M/docs' '$A'"
+  ns 0 "no mounts: the same path is allowed"               "$A/mounted/new.txt"     "true"
+  rmdir "$A/mounted"
+  rm -f "$M/.claude/crew64.json"
+else
+  echo "skip namespace mount cases: unshare -rm is not available"
+fi
+[ -n "$saved_tmpdir" ] && export TMPDIR="$saved_tmpdir"
+
 printf '{"tool_name":"Write","cwd":"%s","tool_input":{}}' "$M" | ORCHESTRATOR_GUARD=off python3 -I "$HOOK" 2>/dev/null \
   && echo "ok   override ORCHESTRATOR_GUARD=off allows" || { echo "FAIL override"; fail=1; }
 exit $fail

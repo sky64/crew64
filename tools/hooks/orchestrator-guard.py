@@ -16,6 +16,10 @@ Decision rules:
   or $TMPDIR, and Claude Code memory files under
   <home>/.claude/projects/<dir>/memory/, home from the password database
   (scratch_target, memory_target). Bash is unchanged.
+- From either: the file write tools may target a path below an entry of
+  guard.allow_paths in the trusted main checkout's config (allowed_target,
+  fix 22): owner-approved directories outside any repository, such as
+  ~/.agents/auto-skills. Same strictness as the memory rule.
 - Malformed hook input (not JSON, not an object, no tool_name) is denied.
 
 Bash parsing: the whole command is tokenized once with shlex in POSIX mode
@@ -108,28 +112,47 @@ def inside_repository(path: str) -> bool:
         return True
 
 
-def _mounts():
-    """(mount point, root within its filesystem, fstype) for every mount this
-    process sees, from /proc/self/mountinfo. None when it cannot be read."""
+_OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
+
+
+def _unescape(raw: str) -> str:
+    """Decode mountinfo's \\ooo escapes (space, tab, newline, backslash and
+    any other byte the kernel escapes) in one pass, so a decoded backslash is
+    never read as the start of another escape."""
+    return _OCTAL_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), raw)
+
+
+def _parse_mountinfo_line(line: str):
+    """(real mount point, root within its filesystem, fstype, super options)
+    for one /proc/self/mountinfo line, or None when it has no " - " separator
+    or too few fields. Super options are split on "," before each value is
+    decoded (Codex review of PR 51, cycle 2: subvol=/@my\\040home)."""
+    head, sep, tail = line.partition(" - ")
+    fields = head.split(" ")
+    if not sep or len(fields) < 5:
+        return None
+    rest = tail.split(" ") if tail else []
+    fstype = _unescape(rest[0]) if rest else ""
+    super_opts = tuple(_unescape(o) for o in rest[2].split(",")) if len(rest) > 2 else ()
+    return (os.path.realpath(_unescape(fields[4])), _unescape(fields[3]), fstype, super_opts)
+
+
+def _mount_table():
+    """_parse_mountinfo_line for every mount this process sees. None when
+    /proc/self/mountinfo cannot be read."""
     try:
         with open("/proc/self/mountinfo", encoding="utf-8") as fh:
             lines = fh.read().splitlines()
     except OSError:
         return None
-    out = []
-    for line in lines:
-        head, sep, tail = line.partition(" - ")
-        fields = head.split(" ")
-        if not sep or len(fields) < 5:
-            continue
-        fstype = tail.split(" ")[0] if tail else ""
-        decoded = []
-        for raw in (fields[4], fields[3]):
-            for esc, ch in (("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")):
-                raw = raw.replace(esc, ch)
-            decoded.append(raw)
-        out.append((os.path.realpath(decoded[0]), decoded[1], fstype))
-    return out
+    return [row for row in map(_parse_mountinfo_line, lines) if row is not None]
+
+
+def _mounts():
+    """(mount point, root within its filesystem, fstype) for every mount this
+    process sees. None when /proc/self/mountinfo cannot be read."""
+    table = _mount_table()
+    return None if table is None else [(p, r, f) for p, r, f, _ in table]
 
 
 SCRATCH_FSTYPES = {"tmpfs", "ramfs"}
@@ -545,6 +568,84 @@ def in_worktree(cwd: str) -> bool:
     return git_dir != common
 
 
+def _below(path: str, root: str) -> bool:
+    """True when path is strictly below root."""
+    return path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _at_or_below(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def allow_mounts_ok(real_target: str, real_root: str, table) -> bool:
+    """Mount checks for a guard.allow_paths target (Codex review of PR 51, P1):
+    realpath does not see bind mounts, so (a) no mount point may sit at the
+    entry or between it and the target, and (b) the mount that holds the
+    entry must expose its filesystem from its root ("/"), or be a btrfs
+    subvolume mounted at its own subvolume (root equal to its subvol=
+    option), never a bind of a subdirectory, whose source path cannot be
+    checked for a repository. An unreadable table denies."""
+    if table is None:
+        return False
+    containing = None
+    for point, mount_root, fstype, opts in table:
+        if _at_or_below(point, real_root) and _at_or_below(real_target, point):
+            return False
+        if _at_or_below(real_root, point) and (containing is None or len(point) > len(containing[0])):
+            containing = (point, mount_root, fstype, opts)
+    if containing is None:
+        return False
+    _, mount_root, fstype, opts = containing
+    if mount_root == "/":
+        return True
+    options = opts.split(",") if isinstance(opts, str) else opts
+    return fstype == "btrfs" and f"subvol={mount_root}" in options
+
+
+def allowed_target(target, roots) -> bool:
+    """True when target is a file below one of roots (guard.allow_paths, fix 22):
+    absolute, in normal form, no '..' segment; the unresolved path below the
+    root as written or resolved, the real path below the resolved root;
+    existing components resolve strictly; an existing target has one link;
+    neither the root nor the target lies inside a repository; no mount
+    aliases (allow_mounts_ok). Any error while checking denies."""
+    try:
+        if not isinstance(target, str) or not os.path.isabs(target):
+            return False
+        if ".." in target.split(os.sep) or target != os.path.normpath(target):
+            return False
+        real, exists = _resolve_existing(target)
+        for root in roots:
+            if not (isinstance(root, str) and os.path.isabs(root)):
+                continue
+            real_root = os.path.realpath(root, strict=True)
+            if inside_repository(root) or inside_repository(real_root):
+                continue
+            if not (_below(target, os.path.normpath(root)) or _below(target, real_root)):
+                continue
+            if not _below(real, real_root):
+                continue
+            if exists and os.stat(real).st_nlink > 1:
+                return False
+            if inside_repository(target) or inside_repository(real):
+                return False
+            return allow_mounts_ok(real, real_root, _mount_table())
+        return False
+    except Exception:
+        return False
+
+
+def configured_allow_paths(cwd: str) -> list:
+    """guard.allow_paths of the trusted main checkout governing cwd; [] when
+    the reader is unavailable, the root is untrusted or anything fails."""
+    if crew64_config is None:
+        return []
+    try:
+        return crew64_config.allow_paths(crew64_config.load_config(crew64_config.trusted_root(cwd)))
+    except Exception:
+        return []
+
+
 def path_outside_cwd(cwd: str, tool_input: dict):
     """Reason string when the write target is not inside cwd, else None."""
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
@@ -586,6 +687,8 @@ def decide(payload) -> int:
     if tool in WRITE_TOOLS:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
         if isinstance(target, str) and (scratch_target(target) or memory_target(target)):
+            return 0
+        if isinstance(target, str) and allowed_target(target, configured_allow_paths(cwd)):
             return 0
     if in_worktree(cwd):
         if tool in WRITE_TOOLS:

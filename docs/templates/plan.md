@@ -8,6 +8,7 @@ Written by a rung-2 worker; approved once by the owner together with the Owner i
 
 - <one line per project-wide requirement, exact values copied from the spec>
 - Rungs are set here and only climb; a risky-tier task is rung 2; the Tooling table is identical at every rung.
+- A task that installs a toolchain or downloads into the user's home (`~/.cargo`, `~/.cache`) takes the Claude vendor, or splits the install into its own Claude task first: `dsh`'s sandbox cannot write there (docs/05, Model ladder).
 
 ## Tooling
 
