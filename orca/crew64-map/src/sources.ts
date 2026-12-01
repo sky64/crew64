@@ -86,12 +86,17 @@ const compareVersions = (a: string, b: string): number => {
 const SAFE_REF = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/
 const asRecord = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {})
 const asList = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.map(asRecord) : [])
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
 
 type PrCache = { at: number; prs: Live['prs'] }
 
 /** Worker stages after which the agent has ended, whatever its session's liveness says. */
 const FINISHED_STAGES = new Set(['succeeded', 'failed', 'cancelled', 'canceled', 'abandoned', 'released'])
+/** Orca attention categories that mean the worker waits on the owner. Orca also sets requiresAction for
+ *  failure, interruption, unverifiable and stale (orchestration-fleet-attention.js); those are not "blocked". */
+const WAITING_CATEGORIES = new Set(['input', 'approval', 'guidance'])
+const UNVERIFIED_CATEGORIES = new Set(['unverifiable', 'stale'])
 
 export type WorkerRecord = {
   dispatchId: string | null
@@ -103,8 +108,12 @@ export type WorkerRecord = {
   /** Orca's liveness verdict is live and the worker has not finished. */
   live: boolean
   finished: boolean
-  /** The worker waits on the owner (an escalation or question). */
+  /** The worker waits on the owner: an input, approval or guidance request. */
   requiresAction: boolean
+  /** Orca cannot verify the worker's status (unverifiable or stale). */
+  unverified: boolean
+  /** When Orca observed the worker, ms since epoch. */
+  observedAt: number | null
 }
 
 /** One `orchestration worker-list --full` row; concise rows (no projection) read as not live. */
@@ -114,6 +123,8 @@ export function workerRecord(w: Record<string, unknown>): WorkerRecord {
   const at = workspace === null ? -1 : workspace.indexOf('::')
   const stage = str(asRecord(p.stage).worker) ?? str(w.workerState)
   const finished = stage !== null && FINISHED_STAGES.has(stage)
+  const raw = asRecord(p.attention).categories
+  const categories = Array.isArray(raw) ? raw.filter((c): c is string => typeof c === 'string') : []
   return {
     dispatchId: str(w.dispatchId),
     taskId: str(w.taskId),
@@ -121,7 +132,9 @@ export function workerRecord(w: Record<string, unknown>): WorkerRecord {
     handle: str(w.agentTerminalHandle) ?? str(asRecord(w.resource).terminalHandle),
     live: str(asRecord(p.liveness).verdict) === 'live' && !finished,
     finished,
-    requiresAction: asRecord(p.attention).requiresAction === true
+    requiresAction: categories.some((c) => WAITING_CATEGORIES.has(c)),
+    unverified: categories.some((c) => UNVERIFIED_CATEGORIES.has(c)),
+    observedAt: num(asRecord(p.liveness).observedAt) ?? num(asRecord(p.evidence).lastObservedAt)
   }
 }
 
@@ -329,8 +342,10 @@ export class LocalSource implements Source {
         worktreePath: r.path,
         status: !r.live ? 'gone' : r.requiresAction ? 'blocked' : 'working',
         ids: [r.handle, r.dispatchId].filter((i): i is string => i !== null),
-        agent: r.live
+        agent: r.live,
+        ...(r.observedAt !== null ? { observedAt: r.observedAt } : {})
       })
+      if (r.unverified && !r.requiresAction) this.note('Orca cannot verify a worker\'s status, so its task shows as unknown')
     }
     const terminalList = await this.orcaLimited(cli, ['terminal', 'list'], 'terminals')
     if (terminalList === null) return

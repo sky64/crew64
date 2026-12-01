@@ -53,7 +53,7 @@ const full = (w: WorkerFixture) => ({
   projection: {
     dispatchId: w.dispatchId, workspace: { id: w.workspace },
     stage: { worker: w.stage ?? (w.liveness === 'live' ? 'running' : 'running') },
-    liveness: { verdict: w.liveness }, attention: { requiresAction: w.requiresAction === true }
+    liveness: { verdict: w.liveness }, attention: w.requiresAction === true ? { categories: ['input'], requiresAction: true } : { categories: [], requiresAction: false }
   }
 })
 
@@ -428,4 +428,23 @@ test('truncatedTerminalAndWorktreeListsAreRetriedThenNotedWhenStillPartial', asy
   assert.equal(asked, 2)
   assert.ok(h.source.notes().some((n) => /terminal inventory is incomplete/i.test(n)))
   assert.ok(h.source.notes().some((n) => /worktree inventory is incomplete/i.test(n)))
+})
+
+// --- correction cycle 3, owner option A: attention categories (Orca orchestration-fleet-attention) ---
+
+test('onlyInputApprovalOrGuidanceMeansWaitingOnTheOwner', async () => {
+  const at = (categories: string[], verdict = 'live') => harness(orcaRoutes([{ ...wl(), projection: { ...wl().projection, liveness: { verdict, observedAt: 5 }, attention: { categories, requiresAction: categories.length > 0 } } }], []), { [SHIM]: '' })
+  for (const c of ['input', 'approval', 'guidance']) {
+    const live = await at([c]).source.live(REPO, [WT])
+    assert.deepEqual([live.terminals.map((t) => t.status), live.needsInput], [['blocked'], [WT]], c)
+  }
+  for (const c of ['failure', 'interruption']) {
+    const live = await at([c]).source.live(REPO, [WT])
+    assert.deepEqual([live.terminals.map((t) => t.status), live.needsInput], [['working'], []], c)
+  }
+  const unverifiable = at(['unverifiable'], 'unverifiable')
+  const lu = await unverifiable.source.live(REPO, [WT])
+  assert.deepEqual([lu.terminals.map((t) => t.status), lu.needsInput], [['gone'], []])
+  assert.ok(unverifiable.source.notes().some((n) => /cannot verify/i.test(n)))
+  assert.deepEqual((await at([]).source.live(REPO, [WT])).terminals.map((t) => t.observedAt), [5])
 })

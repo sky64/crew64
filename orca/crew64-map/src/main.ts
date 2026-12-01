@@ -160,7 +160,10 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): void {
     // Live agent events fill in between snapshots, joined to a listed terminal by identity.
     const terminals = live.terminals.flatMap((t) => {
       const w = workspaces.find((x) => x.path === t.worktreePath)
-      const matches = [...agentStates].filter(([k, e]) => w !== undefined && e.workspaceId === w.id && hasId(t.ids, k)).map(([, e]) => e)
+      // An event older than Orca's own observation of this worker does not override it (Codex, task 5 cycle 3).
+      const matches = [...agentStates]
+        .filter(([k, e]) => w !== undefined && e.workspaceId === w.id && hasId(t.ids, k) && (t.observedAt === undefined || e.at > t.observedAt))
+        .map(([, e]) => e)
       const latest = matches.sort((x, y) => y.at - x.at)[0]
       if (t.agent === false && !latest) return []
       return [latest && t.status !== 'gone' ? { ...t, status: latest.state } : t]

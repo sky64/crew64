@@ -56,6 +56,8 @@ export type Live = {
     ids?: string[]
     /** True when a live supervised worker runs in the worktree, false for a plain shell, absent when unknown. */
     agent?: boolean
+    /** When Orca observed this worker (ms since epoch); an agent event older than this does not override it. */
+    observedAt?: number
   }[]
   /** Worktree paths with an Orca `needs-input` escalation. */
   needsInput: string[]
