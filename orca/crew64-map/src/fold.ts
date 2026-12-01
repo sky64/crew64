@@ -25,6 +25,13 @@ function emptyTask(n: number, title: string): LedgerTask {
   }
 }
 
+/** A PR logged at or after the start of the poll behind `live.prs` may not be listed yet. */
+function loggedAfterPoll(t: LedgerTask, live: Live): boolean {
+  if (t.last_event !== 'pr_opened' || live.prsFetchedAt === undefined) return false
+  const ts = Date.parse(t.last_ts)
+  return Number.isFinite(ts) && ts >= live.prsFetchedAt
+}
+
 function matchPr(t: LedgerTask, branch: string | null, live: Live): Fact<PrInfo> | null {
   const logged = t.pr !== null && t.pr_url ? { number: t.pr, url: t.pr_url } : null
   // GitHub unavailable: keep the logged link, but its state is unknown and drives nothing.
@@ -37,6 +44,7 @@ function matchPr(t: LedgerTask, branch: string | null, live: Live): Fact<PrInfo>
   if (byBranch && (t.pr === null || t.pr === byBranch.number)) {
     return { value: { number: byBranch.number, url: byBranch.url, state: byBranch.state }, inferred: t.pr === null }
   }
+  if (logged && loggedAfterPoll(t, live)) return { value: { ...logged, state: 'open' }, inferred: true }
   return logged ? { value: { ...logged, state: 'unknown' }, inferred: false } : null
 }
 
@@ -50,7 +58,21 @@ function terminalState(path: string | null, live: Live): 'blocked' | 'working' |
   return own.some((x) => x.status !== 'gone') ? 'alive' : 'dead'
 }
 
-type Decision = { state: TaskState; inferred: boolean }
+type Decision = { state: TaskState; inferred: boolean; note?: string }
+
+/** A started task with no live worker: what the log and Orca's finished workers still tell. */
+function decideIdle(t: LedgerTask, path: string | null, terminal: string, live: Live): Decision {
+  const exists = path !== null && live.worktrees.some((w) => w.path === path)
+  if (!exists) return { state: 'unknown', inferred: false }
+  if (terminal === 'alive') return { state: 'working', inferred: false }
+  // A native task runs in the orchestrator's own session: no Orca worker is ever listed for it.
+  // An escalation hands it to a worker, whose `dispatched` event sets the dispatch id.
+  if (t.mode === 'native' && t.dispatch === null) return { state: 'working', inferred: true, note: 'native: the orchestrator works here' }
+  const finished = live.finishedWorkers?.find((w) => w.dispatchId === t.dispatch && w.path === path)
+  if (finished?.outcome === 'succeeded') return { state: 'working', inferred: true, note: 'worker finished, orchestrator to commit' }
+  if (finished?.outcome === 'failed') return { state: 'blocked', inferred: false, note: 'worker failed' }
+  return { state: 'unknown', inferred: false }
+}
 
 function decide(t: LedgerTask, path: string | null, started: boolean, pr: Fact<PrInfo> | null, live: Live): Decision {
   if (t.merged) return { state: 'done', inferred: false }
@@ -60,10 +82,7 @@ function decide(t: LedgerTask, path: string | null, started: boolean, pr: Fact<P
   if (terminal === 'blocked') return { state: 'blocked', inferred: false }
   if (terminal === 'working') return { state: 'working', inferred: !started }
   if (pr?.value.state === 'open') return { state: 'review', inferred: pr.inferred }
-  if (started) {
-    const exists = path !== null && live.worktrees.some((w) => w.path === path)
-    return { state: exists && terminal === 'alive' ? 'working' : 'unknown', inferred: false }
-  }
+  if (started) return decideIdle(t, path, terminal, live)
   if (path) return { state: 'working', inferred: true }
   return { state: 'waiting', inferred: false }
 }
@@ -75,7 +94,7 @@ function buildRow(t: LedgerTask, plan: PlanRow | undefined, live: Live, allowanc
   const path = t.worktree ?? guessed?.path ?? null
   const branch = t.branch ?? guessed?.branch ?? null
   const pr = matchPr(t, branch, live)
-  const { state, inferred } = decide(t, path, started, pr, live)
+  const { state, inferred, note } = decide(t, path, started, pr, live)
   const trailer = live.trailerTokens?.[t.task]
   const tokens: Cell<{ in: number | null; out: number | null }> =
     t.tokens_in !== null || t.tokens_out !== null
@@ -93,6 +112,7 @@ function buildRow(t: LedgerTask, plan: PlanRow | undefined, live: Live, allowanc
     title: t.title ?? plan?.title ?? `Task ${t.task}`,
     state,
     stateInferred: inferred,
+    stateNote: note ?? null,
     waitingOn: state === 'waiting' ? (plan?.dependsOn ?? []) : [],
     tier: pick(t.tier, plan?.tier),
     rung: pick(t.rung, plan?.rung),

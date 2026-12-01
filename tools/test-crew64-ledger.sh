@@ -62,6 +62,20 @@ got="$(printf '%s' "$js" | J "($t['title'],$t['tier'],$t['rung'],$t['mode'],$t['
 got="$(printf '%s' "$js" | J "d['plans'][0]['plan']")"
 [ "$got" = "$P" ] && ok "show_names_the_plan" || bad "show_names_the_plan: $got"
 
+# cache_reads_and_confirmed_model_id (live check 2026-12-01): tokens_in excludes cache reads, which sum
+# separately; dispatched may carry model_id, the provider id confirmed for an overlay name.
+L "$R" record --plan "$P" --task 2 --event dispatched --field worktree=/w/two --field dispatch=ctx_2 --field model=1-DeepSeek64 --field model_id=deepseek-flash >/dev/null
+L "$R" record --plan "$P" --task 2 --event committed --field sha=a1 --field tokens_in=5309 --field tokens_out=1575 --field tokens_cache_read=60032 >/dev/null
+L "$R" record --plan "$P" --task 2 --event committed --field sha=a2 --field tokens_in=1 --field tokens_out=1 >/dev/null
+t2='[t for t in d["plans"][0]["tasks"] if t["task"]==2][0]'
+got="$(L "$R" show --json | J "($t2['model'],$t2['model_id'],$t2['tokens_in'],$t2['tokens_cache_read'])")"
+[ "$got" = "('1-DeepSeek64', 'deepseek-flash', 5310, 60032)" ] && ok "cache_reads_and_confirmed_model_id" || bad "cache_reads_and_confirmed_model_id: $got"
+L "$R" record --plan "$P" --task 2 --event committed --field tokens_cache_read=lots >/dev/null 2>&1
+[ $? -eq 2 ] && ok "tokens_cache_read_must_be_int" || bad "tokens_cache_read_must_be_int"
+L "$R" record --plan "$P" --task 2 --event dispatched --field worktree=/w/two --field dispatch=ctx_3 --field model=claude-sonnet-5-5 >/dev/null
+got="$(L "$R" show --json | J "($t2['model'],$t2['model_id'])")"
+[ "$got" = "('claude-sonnet-5-5', None)" ] && ok "relaunch_clears_model_id" || bad "relaunch_clears_model_id: $got"
+
 # repo_json_written
 rj="$(L "$R" path)/repo.json"
 got="$(J "(d['v'],d['build_map'],d['review_cycles'],d['this_host'],d['repo_root'],d['github'],d['ledger_version'])" < "$rj" 2>&1)"

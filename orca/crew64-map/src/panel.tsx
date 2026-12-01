@@ -129,6 +129,7 @@ function TaskCard({ row, abandoned }: { row: TaskRow; abandoned: boolean }) {
       {row.state === 'waiting' && row.waitingOn.length > 0 ? (
         <Text muted size="xs">{`waiting on ${row.waitingOn.map((n) => `#${n}`).join(', ')}`}</Text>
       ) : null}
+      {row.stateNote ? <Text muted size="xs">{row.stateNote}</Text> : null}
       <Text muted size="xs">{`tier ${cell(row.tier)} · rung ${cell(row.rung)} · mode ${cell(row.mode)}`}</Text>
       <Text muted size="xs">{`model ${cell(row.model)}`}</Text>
       <Text muted size="xs">

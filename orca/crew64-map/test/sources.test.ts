@@ -386,6 +386,27 @@ test('workerLivenessComesFromOrcasVerdictNotFromAShellInTheWorktree', async () =
   assert.deepEqual((await g.source.live(REPO, [WT])).terminals, [])
 })
 
+test('finishedWorkersAreListedWithTheirOutcome', async () => {
+  const workers = [
+    wl({ stage: 'succeeded' }),
+    wl({ dispatchId: 'ctx_f', stage: 'failed' }),
+    wl({ dispatchId: 'ctx_c', stage: 'cancelled' }),
+    wl({ dispatchId: 'ctx_x', stage: 'succeeded', workspace: 'r::/elsewhere' })
+  ]
+  const h = harness(orcaRoutes(workers, []), { [SHIM]: '' })
+  const l = await h.source.live(REPO, [WT])
+  assert.deepEqual(l.finishedWorkers?.map((w) => [w.path, w.outcome]), [[WT, 'succeeded'], [WT, 'failed']])
+  assert.equal(l.finishedWorkers?.[1].dispatchId, 'ctx_f')
+})
+
+test('prListCarriesTheTimeItsPollStarted', async () => {
+  const h = harness({ gh: PRS })
+  const first = await h.source.live(REPO, [])
+  assert.equal(first.prsFetchedAt, 1_000_000)
+  h.advance(30_000)
+  assert.equal((await h.source.live(REPO, [])).prsFetchedAt, 1_000_000)
+})
+
 test('workerListIsReadWithFull', async () => {
   const h = harness(orcaRoutes([wl()], []), { [SHIM]: '' })
   await h.source.live(REPO, [WT])

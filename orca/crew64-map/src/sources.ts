@@ -108,6 +108,8 @@ export type WorkerRecord = {
   /** Orca's liveness verdict is live and the worker has not finished. */
   live: boolean
   finished: boolean
+  /** Orca's worker stage (running, succeeded, failed, ...), null when not given. */
+  stage: string | null
   /** The worker waits on the owner: an input, approval or guidance request. */
   requiresAction: boolean
   /** Orca cannot verify the worker's status (unverifiable or stale). */
@@ -132,6 +134,7 @@ export function workerRecord(w: Record<string, unknown>): WorkerRecord {
     handle: str(w.agentTerminalHandle) ?? str(asRecord(w.resource).terminalHandle),
     live: str(asRecord(p.liveness).verdict) === 'live' && !finished,
     finished,
+    stage,
     requiresAction: categories.some((c) => WAITING_CATEGORIES.has(c)),
     unverified: categories.some((c) => UNVERIFIED_CATEGORIES.has(c)),
     observedAt: num(asRecord(p.liveness).observedAt) ?? num(asRecord(p.evidence).lastObservedAt)
@@ -237,6 +240,8 @@ export class LocalSource implements Source {
     const live: Live = { worktrees: [], terminals: [], needsInput: [], prs: null }
     await this.readOrca(repoRoot, taskPaths, live)
     live.prs = await this.pullRequests(repoRoot)
+    const polled = this.prCache.get(repoRoot)?.at
+    if (polled !== undefined) live.prsFetchedAt = polled
     const trailers = await this.trailerTokens(repoRoot, branches)
     if (Object.keys(trailers).length > 0) live.trailerTokens = trailers
     return live
@@ -336,6 +341,9 @@ export class LocalSource implements Source {
     const records = inventory === null ? null : inventory.rows.map(workerRecord)
     const workerHandles = new Set<string>()
     for (const r of records ?? []) {
+      if (r.path !== null && paths.has(r.path) && (r.stage === 'succeeded' || r.stage === 'failed')) {
+        ;(live.finishedWorkers ??= []).push({ dispatchId: r.dispatchId, path: r.path, outcome: r.stage })
+      }
       if (r.path === null || !paths.has(r.path) || r.finished) continue
       if (r.handle !== null) workerHandles.add(r.handle)
       live.terminals.push({

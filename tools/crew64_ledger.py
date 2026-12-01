@@ -42,7 +42,7 @@ EVENTS = (
 # Fields an event sets on its task; later events overwrite earlier ones.
 SETS = {
     "planned": ("title", "tier", "rung", "mode", "vendor", "model", "deps"),
-    "dispatched": ("worktree", "branch", "dispatch", "agent", "model"),
+    "dispatched": ("worktree", "branch", "dispatch", "agent", "model", "model_id"),
     "native_started": ("worktree", "branch", "model"),
     "pr_opened": ("pr", "pr_url"),
 }
@@ -51,9 +51,11 @@ SETS = {
 # numbers. Unknown fields parse as JSON when they parse, else as strings.
 STR_FIELDS = (
     "title", "tier", "mode", "vendor", "model", "worktree", "branch", "dispatch", "agent",
-    "pr_url", "sha", "verdict", "reason", "token_source", "plan_branch", "plan_commit",
+    "pr_url", "sha", "verdict", "reason", "token_source", "plan_branch", "plan_commit", "model_id",
 )
-INT_FIELDS = ("rung", "pr", "cycle", "tokens_in", "tokens_out")
+INT_FIELDS = ("rung", "pr", "cycle", "tokens_in", "tokens_out", "tokens_cache_read")
+# Token counts a committed event adds to its task. tokens_in excludes cache reads.
+TOKEN_FIELDS = ("tokens_in", "tokens_out", "tokens_cache_read")
 INT_TEXT = re.compile(r"-?[0-9]+")
 GITHUB_URL = re.compile(r"(?:github\.com[:/])([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 
@@ -207,9 +209,9 @@ def record(cwd: str, plan: str, task: int, event: str, fields: dict) -> bool:
 
 def _new_task(n: int) -> dict:
     return {
-        "task": n, "title": None, "tier": None, "rung": None, "mode": None, "model": None, "model_source": None,
+        "task": n, "title": None, "tier": None, "rung": None, "mode": None, "model": None, "model_source": None, "model_id": None,
         "worktree": None, "branch": None, "dispatch": None, "reviews": 0, "escalations": 0,
-        "tokens_in": None, "tokens_out": None, "pr": None, "pr_url": None,
+        "tokens_in": None, "tokens_out": None, "tokens_cache_read": None, "pr": None, "pr_url": None,
         "merged": False, "abandoned": False, "last_event": None, "last_ts": None,
     }
 
@@ -226,12 +228,14 @@ def _apply(task: dict, ev: dict) -> None:
             task["model_source"] = "planned"
         elif kind in ("dispatched", "native_started"):
             task["model_source"] = "launch"
+            # A new launch names its own model: an earlier launch's confirmed id no longer applies.
+            task["model_id"] = ev.get("model_id")
     if kind == "review":
         task["reviews"] += 1
     elif kind == "escalated":
         task["escalations"] += 1
     elif kind == "committed":
-        for key in ("tokens_in", "tokens_out"):
+        for key in TOKEN_FIELDS:
             if isinstance(ev.get(key), int):
                 task[key] = (task[key] or 0) + ev[key]
     elif kind == "merged":

@@ -67,8 +67,58 @@ test('dispatchedWithLiveWorktreeIsWorking', () => {
 test('noTerminalForDispatchedTaskIsUnknown', () => {
   assert.equal(first(ledger([task()]), live()).state, 'unknown')
   assert.equal(first(ledger([task()]), live({ terminals: [{ worktreePath: '/other', status: 'working' }] })).state, 'unknown')
-  const native = task({ dispatch: null, last_event: 'native_started' })
-  assert.equal(first(ledger([native]), live()).state, 'unknown')
+})
+
+// Live check 2026-12-01: a native task runs in this session, so its worktree has no Orca worker.
+test('nativeTaskWithWorktreeIsWorkingInferred', () => {
+  const native = task({ mode: 'native', dispatch: null, last_event: 'native_started' })
+  const row = first(ledger([native]), live())
+  assert.equal(row.state, 'working')
+  assert.equal(row.stateInferred, true)
+  assert.match(row.stateNote ?? '', /native/)
+  const later = task({ mode: 'native', dispatch: null, last_event: 'committed' })
+  assert.equal(first(ledger([later]), live()).state, 'working')
+  assert.equal(first(ledger([native]), live({ worktrees: [] })).state, 'unknown')
+  // Without the plan's mode, a missing dispatch id proves nothing.
+  assert.equal(first(ledger([task({ mode: null, dispatch: null })]), live()).state, 'unknown')
+  assert.equal(first(ledger([task({ mode: 'native', dispatch: 'ctx_esc' })]), live()).state, 'unknown')
+})
+
+// Live check 2026-12-01: the worker handed back; the orchestrator commits and opens the PR.
+test('finishedWorkerSucceededIsWorkingUntilThePr', () => {
+  const done = live({ finishedWorkers: [{ dispatchId: 'ctx_1', path: WT, outcome: 'succeeded' }] })
+  const row = first(ledger([task()]), done)
+  assert.equal(row.state, 'working')
+  assert.equal(row.stateInferred, true)
+  assert.match(row.stateNote ?? '', /worker finished, orchestrator to commit/)
+  const prs: Live['prs'] = [{ number: 8, headRefName: 'sky64/add-the-parser', state: 'open', url: 'u' }]
+  assert.equal(first(ledger([task({ pr: 8, pr_url: 'u' })]), { ...done, prs }).state, 'review')
+  const other = live({ finishedWorkers: [{ dispatchId: 'ctx_other', path: WT, outcome: 'succeeded' }] })
+  assert.equal(first(ledger([task()]), other).state, 'unknown')
+})
+
+test('finishedWorkerFailedIsBlocked', () => {
+  const failed = live({ finishedWorkers: [{ dispatchId: 'ctx_1', path: WT, outcome: 'failed' }] })
+  const row = first(ledger([task()]), failed)
+  assert.equal(row.state, 'blocked')
+  assert.match(row.stateNote ?? '', /failed/)
+})
+
+// Live check 2026-12-01: the PR list is polled at most once a minute, so a PR logged after the last
+// poll is not in it yet. It is review (inferred) until a poll that started after pr_opened lists it.
+test('prOpenedAfterTheLastPollIsReviewInferred', () => {
+  const opened = task({ pr: 9, pr_url: 'https://x/9', last_event: 'pr_opened', last_ts: '2026-11-25T10:00:30+00:00' })
+  const before = Date.parse('2026-11-25T10:00:00+00:00')
+  const row = first(ledger([opened]), live({ prs: [], prsFetchedAt: before }))
+  assert.equal(row.state, 'review')
+  assert.equal(row.stateInferred, true)
+  assert.equal(row.pr?.number, 9)
+  assert.equal(row.prUnknown, false)
+  const after = Date.parse('2026-11-25T10:01:00+00:00')
+  const stale = first(ledger([opened]), live({ prs: [], prsFetchedAt: after }))
+  assert.equal(stale.state, 'unknown')
+  assert.equal(stale.prUnknown, true)
+  assert.equal(first(ledger([opened]), live({ prs: [] })).state, 'unknown')
 })
 
 test('deadTerminalIsUnknown', () => {

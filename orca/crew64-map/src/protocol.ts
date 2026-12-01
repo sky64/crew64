@@ -11,6 +11,8 @@ export type TaskRow = {
   title: string
   state: TaskState
   stateInferred: boolean
+  /** Why an inferred or blocked state was chosen, when the state word alone does not say. */
+  stateNote: string | null
   /** Task numbers the plan row names as dependencies; only set while the state is `waiting`. */
   waitingOn: number[]
   tier: Cell<string>
@@ -62,6 +64,10 @@ export type Live = {
   /** Worktree paths with an Orca `needs-input` escalation. */
   needsInput: string[]
   prs: { number: number; headRefName: string; state: 'open' | 'merged' | 'closed'; url: string }[] | null
+  /** When the poll behind `prs` started (ms since epoch); a PR logged after it may not be listed yet. */
+  prsFetchedAt?: number
+  /** Supervised workers in this repository's worktrees that finished with an outcome. */
+  finishedWorkers?: { dispatchId: string | null; path: string; outcome: 'succeeded' | 'failed' }[]
   /** Tokens parsed from `Tokens: <in>/<out>` commit trailers, by task number (inferred). */
   trailerTokens?: Record<number, { in: number; out: number }>
 }

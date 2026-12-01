@@ -110,8 +110,8 @@ States: `waiting` (grey), `working` (blue), `blocked` (red), `in review` (amber)
 1. Log says `merged` → done. Log says `abandoned` → abandoned.
 2. GitHub says the task's PR is merged → done (`~` if the PR came from inference, not the log).
 3. Orca's live agent status for a terminal in the task's worktree is `blocked` (or Orca escalated `needs-input`) → blocked; `working` → working.
-4. A PR is open → in review.
-5. Log says `dispatched` or `native_started` and the worktree exists → working; the worktree is gone without `merged` → unknown.
+4. A PR is open → in review. A PR the log names with `pr_opened` after the last GitHub poll started, not yet in its list → in review `~` until the next poll.
+5. Log says `dispatched` or `native_started` and the worktree exists: a terminal in it that is alive → working; a native task (plan mode `native`, no dispatch id) → working `~` ("native: the orchestrator works here"); the task's dispatch has a finished Orca worker that succeeded → working `~` ("worker finished, orchestrator to commit"), failed → blocked; otherwise unknown. The worktree is gone without `merged` → unknown. (Rows added after the 2026-12-01 live check, where these three cases showed unknown.)
 6. No log events: a worktree whose branch ends in the task's slug → working `~`; otherwise waiting.
 
 "Waiting on N" is shown when the plan's task text names a dependency; otherwise just `waiting`.

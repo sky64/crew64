@@ -106,15 +106,17 @@ Escalation: count the files the task has touched (created, modified or deleted: 
 
 ## Build map log
 
-When `features.build_map` is on, crew64-map (an Orca sidebar panel, decision 0013) shows each plan task's state and numbers from a log you write. At each step of a planned task run `python3 -I "${CLAUDE_PLUGIN_ROOT}/tools/crew64_ledger.py" record --plan <plan path relative to the repository root> --task <n> --event <event> --field key=value ...` from the main checkout or a worktree of the repository. The call writes nothing when the switch is off, so make it at every step regardless. Fields per event:
+When `features.build_map` is on, crew64-map (an Orca sidebar panel, decision 0013) shows each plan task's state and numbers from a log you write. At each step of a planned task run `python3 -I "${CLAUDE_PLUGIN_ROOT}/tools/crew64_ledger.py" record --plan <plan path relative to the repository root> --task <n> --event <event> --field key=value ...` from the main checkout or a worktree of the repository. The log lives outside the repository (under `$CREW64_STATE_DIR`, `$XDG_STATE_HOME/crew64` or `~/.local/state/crew64`), so recording from the guarded main checkout works. The call writes nothing when the switch is off, so make it at every step regardless. Fields per event:
 
 - `planned`, once per task when the owner approves the plan: `title`, `tier`, `rung`, `mode`, `vendor`, `model`, `deps` (a JSON list of task numbers), `plan_branch`, `plan_commit`.
-- `dispatched`: `worktree`, `branch`, `dispatch` (the Orca dispatch id), `agent`, `model` (model id or `dsh` overlay name).
+- `dispatched`: `worktree`, `branch`, `dispatch` (the Orca dispatch id), `agent`, `model` (model id or `dsh` overlay name), and `model_id` once the provider's model id is confirmed for an overlay name (from the dsh session log).
 - `native_started`: `worktree`, `branch`, `model` (this session's model id).
 - `review`, per reviewer pass: `cycle`, `verdict` (`clean` or `findings`).
 - `escalated`: `from`, `to` (rung or mode), `reason`.
-- `committed`, per commit: `sha`, and `tokens_in`, `tokens_out` with `token_source` when known.
+- `committed`, per commit: `sha`, and `tokens_in`, `tokens_out` with `token_source` when known. `tokens_in` excludes cache reads; record those as `tokens_cache_read` when the source gives them.
 - `pr_opened`: `pr` (number), `pr_url`. `merged`: `sha`. `abandoned`: `reason`.
+
+A trivial task's "no review required" status has no event of its own: record no `review` for it. To wait for a worker or a PR check between steps, poll with an `until` loop (a foreground `sleep` is blocked).
 
 ## Rungs and models
 

@@ -11,6 +11,7 @@ export function row(task: number, state: TaskState, patch: Partial<TaskRow> = {}
     title: `Task ${task} title`,
     state,
     stateInferred: false,
+    stateNote: null,
     waitingOn: [],
     tier: known('normal'),
     rung: known(1),
