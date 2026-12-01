@@ -1,6 +1,6 @@
-# 0010: crew64-map, an Orca panel for the focused repository's plan
+# 0013: crew64-map, an Orca panel for the focused repository's plan
 
-Date: 2026-11-25. Status: design approved by the owner on 2026-11-19 (`docs/superpowers/specs/2026-11-19-crew64-map-design.md`); plan `docs/superpowers/plans/2026-11-19-crew64-map.md` approved on 2026-11-25. Full design in the spec; this record keeps what was decided and why.
+Date: 2026-11-25 (numbered 0013 on 2026-12-01; first drafted as 0010 on the crew64-map branch). Status: design approved by the owner on 2026-11-19 (`docs/superpowers/specs/2026-11-19-crew64-map-design.md`); plan `docs/superpowers/plans/2026-11-19-crew64-map.md` approved on 2026-11-25. Full design in the spec; this record keeps what was decided and why.
 
 ## Context
 

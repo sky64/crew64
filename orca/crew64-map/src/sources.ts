@@ -1,5 +1,5 @@
 // Where the worker reads from: the crew64 ledger, git, `gh` and the `orca` CLI, all on the host
-// the worker runs on (decision 0010: transport same-host, so there is no RemoteSource).
+// the worker runs on (decision 0013: transport same-host, so there is no RemoteSource).
 // Security: every subprocess is execFile with an argument array (never a shell string) and a 10 s
 // timeout. Paths come only from workspace.list, Orca's own listings or the ledger, and the cwd of a
 // call is one of them; nothing from the log is spliced into a command line unvalidated; tokens are
@@ -330,7 +330,7 @@ export class LocalSource implements Source {
     // liveness verdict (observed by the execution host), its stage, its workspace and whether it needs
     // the owner. That verdict is the agent evidence for every worker kind: a structured Claude or Codex
     // worker has no terminal at all (its handle is structworker_*), so terminal presence cannot be the
-    // test. A plain shell in a worktree never adds liveness (decision 0010, live check 2026-12-01).
+    // test. A plain shell in a worktree never adds liveness (decision 0013, live check 2026-12-01).
     const inventory = await this.orcaPaged(cli, ['orchestration', 'worker-list', '--full', '--limit', String(PAGE_SIZE)], 'workers')
     if (inventory !== null && !inventory.complete) this.note('the worker inventory is incomplete: a long-running worker may be missing, so its task can show as unknown')
     const records = inventory === null ? null : inventory.rows.map(workerRecord)

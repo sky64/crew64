@@ -159,7 +159,7 @@ need skills/orchestrator/SKILL.md "Runtime:"
 need skills/orchestrator/SKILL.md "outside that floor are out of scope"
 need docs/05-delegation.md "Runtime:"
 need AGENTS.md "Python 3.13+"
-need .claude-plugin/plugin.json '"version": "0.8.5"'
+need .claude-plugin/plugin.json '"version": "0.9.1"'
 # Field fixes 2026-11-18: briefs travel by --spec-file from the scratchpad.
 need skills/orchestrator/SKILL.md "--spec-file"
 need skills/orchestrator/SKILL.md "the guard allows Write and Edit there"
@@ -167,7 +167,7 @@ need README.md "/harness-enable"
 need tools/harness-enable-skill/SKILL.md "crew64@crew64"
 need tools/harness-enable-skill/enable.sh.tmpl "@CREW64_ENABLE@"
 need skills/orchestrator/SKILL.md "orca-version-check.sh"
-need docs/12-orca-setup.md "| Orca | 1.4.255"
+need docs/12-orca-setup.md "| Orca | 1.4.271"
 need AGENTS.md "test-orca-version-check.sh"
 need skills/orchestrator/SKILL.md "At rung 2, an escalation re-dispatches at rung 2"
 need skills/orchestrator/SKILL.md "model parameter of the Agent tool"
@@ -279,6 +279,112 @@ forbid docs/11-plugin-install.md "The orchestrator does not write or commit."
 # This repository's own CLAUDE.md agrees with AGENTS.md on native mode.
 need CLAUDE.md "in the main checkout"
 forbid CLAUDE.md "does not write code; specialists implement"
+
+
+# Decision 0010: field fixes of 2026-11-26.
+# The session runs in the repository its tasks change.
+need skills/orchestrator/SKILL.md "The session runs in a workspace of the repository its tasks change."
+# DeepSeek at rung 2 only where the host names a "2" overlay; never the rung 0 one; escalation goes to Claude.
+need docs/05-delegation.md 'only where that host entry'"'"'s `dsh_profiles` has a non-empty `"2"` name'
+need docs/05-delegation.md "never the rung 0 one"
+need docs/05-delegation.md "never goes back to the DeepSeek row"
+need docs/05-delegation.md "changed the rung 2 DeepSeek cell without such numbers"
+need skills/orchestrator/SKILL.md 'dsh_profiles` has a non-empty `"2"` name'
+need skills/orchestrator/SKILL.md "never back to the DeepSeek row"
+need skills/orchestrator/SKILL.md "rung-2 Claude worker (never the DeepSeek row)"
+need docs/templates/plan.md 'names a `"2"` overlay'
+forbid docs/05-delegation.md "not used; rung 2 implementation goes to the Claude row"
+forbid config/examples/orca-solvela.json '"2":'
+forbid config/crew64.defaults.json "dsh_profiles"
+# Reviews: complete first pass, blocker or follow-up, re-review scoped to the fix.
+need skills/orchestrator/SKILL.md "the review is complete, not incremental"
+need skills/orchestrator/SKILL.md 'Mark each finding `blocker` or `follow-up`'
+need skills/orchestrator/SKILL.md "Only blockers start a correction cycle."
+need skills/orchestrator/SKILL.md "names the earlier blockers and the fix commit range"
+need AGENTS.md 'each marked `blocker` or `follow-up`; only blockers start a correction cycle'
+# Order: review until clean, deploy once, live check, merge.
+need skills/orchestrator/SKILL.md "implement, review until clean, deploy the reviewed head once, run the live check, then merge"
+need skills/orchestrator/SKILL.md "A branch is not deployed before its review is clean"
+need AGENTS.md "review until clean, deploy the reviewed head once, run the live check, then merge"
+# No polling: end the turn; the installed guide wins.
+need skills/orchestrator/SKILL.md "end the turn after \`worker-start\`"
+need skills/orchestrator/SKILL.md "the installed guide wins"
+need skills/orchestrator/SKILL.md "worker-read --dispatch"
+forbid skills/orchestrator/SKILL.md "--timeout-ms 900000"
+forbid skills/orchestrator/SKILL.md "check --ack <delivery id>"
+need docs/12-orca-setup.md "## Orca 1.4.271 checks"
+# Codex review of 25803ea, blocker 3: only a blocker escalates.
+need docs/05-delegation.md 'the reviewer records a finding it marked `blocker` under the review rules'
+need skills/orchestrator/SKILL.md 'the reviewer records a finding it marked `blocker` under the review rules'
+need docs/decisions/0010-field-fixes-2026-11-26.md 'a reviewer finding marked `blocker` under section 3'
+forbid docs/05-delegation.md "reviewer records a correctness finding"
+forbid skills/orchestrator/SKILL.md "reviewer records a correctness finding"
+forbid docs/decisions/0010-field-fixes-2026-11-26.md "reviewer correctness finding"
+# The guard allows Claude Code memory files, home from the password database.
+need tools/hooks/orchestrator-guard.py "def memory_target"
+need tools/hooks/orchestrator-guard.py "pwd.getpwuid(os.getuid()).pw_dir"
+need docs/05-delegation.md "Claude Code memory files"
+# Orchestrator default and the global CLAUDE.md section.
+need config/crew64.defaults.json '"orchestrator": "claude-fable-5-2"'
+need docs/05-delegation.md "shipped default \`claude-fable-5-2\`"
+need skills/orchestrator/SKILL.md "shipped default \`claude-fable-5-2\`"
+forbid skills/orchestrator/SKILL.md "claude-fable-5-1"
+need skills/orchestrator/SKILL.md "Agent roles (Orca)"
+need docs/decisions/0010-field-fixes-2026-11-26.md "no such numbers exist yet"
+
+# Decision 0011: the merge gate is machines (ci and codex-review on the same
+# head), the owner is told, no human approval, no agent approval, and a
+# protection that still requires an approving review is reported, not worked around.
+need AGENTS.md 'the `ci` check is green on its head; the `codex-review` status on that same head is `success`'
+need AGENTS.md "No human approval is required to merge, and no agent approves a pull request to satisfy a review rule."
+need AGENTS.md "A bot approval of agent work is not a review."
+need AGENTS.md "is misconfigured for this harness: the orchestrator reports it to the owner and does not work around it"
+need AGENTS.md "tools/bot/review-status.sh"
+need AGENTS.md "no review required: <reason>"
+need AGENTS.md "reports the missing CI as a gap in the completion report"
+forbid AGENTS.md "the merge waits for a human approval"
+forbid AGENTS.md "does not replace human approval"
+need skills/orchestrator/SKILL.md 'the `ci` check is green on its head; the `codex-review` status on that same head is `success`'
+need skills/orchestrator/SKILL.md "No human approval is required, and no agent approves a pull request to satisfy a review rule."
+need skills/orchestrator/SKILL.md "A bot approval of agent work is not a review."
+need skills/orchestrator/SKILL.md "is misconfigured for this harness: report it to the owner and do not work around it"
+need skills/orchestrator/SKILL.md "tools/bot/review-status.sh"
+need skills/orchestrator/SKILL.md "only for the exact SHA the reviewer named in its verdict line"
+need skills/orchestrator/SKILL.md "no review required: <reason>"
+need skills/orchestrator/SKILL.md "Report the missing CI as a gap in the completion report; do not block on it."
+need skills/orchestrator/SKILL.md 'the "allowance spent" question'
+need docs/05-delegation.md "no human approval is required, and no agent approves a pull request to satisfy a review rule"
+need docs/05-delegation.md "codex-review"
+need docs/09-agent-identity.md "superseded by [decision 0011]"
+need docs/12-orca-setup.md "review-status.sh"
+forbid docs/12-orca-setup.md "The owner approves the pull request."
+forbid docs/12-orca-setup.md "waits on the Run inbox"
+forbid README.md "the owner approves where branch protection requires it"
+forbid README.md "Human approval remains manual"
+forbid CLAUDE.md "human approval remains separate where branch protection requires it"
+forbid docs/11-plugin-install.md "(one approving review, admin enforcement, no force pushes)"
+need docs/decisions/0011-machine-merge-gate.md "does not prove that a review happened"
+need docs/decisions/0011-machine-merge-gate.md "## How to revert"
+need .github/workflows/ci.yml "  ci:"
+# Codex review of 74519d5, blocker 2: the verdict contract, so follow-ups alone never post failure.
+need AGENTS.md "VERDICT: CLEAN <full reviewed sha>"
+need AGENTS.md "VERDICT: FINDINGS <full reviewed sha>"
+need AGENTS.md "Follow-ups alone never make a FINDINGS verdict"
+need skills/orchestrator/SKILL.md "Every reviewer brief, first review and re-review, requires the verdict contract"
+need skills/orchestrator/SKILL.md "means no blocker remains (follow-ups may still be listed)"
+need skills/orchestrator/SKILL.md "means at least one blocker remains"
+need skills/orchestrator/SKILL.md "Follow-ups alone never make a FINDINGS verdict"
+need docs/decisions/0011-machine-merge-gate.md "VERDICT: CLEAN <full reviewed sha>"
+need docs/decisions/0011-machine-merge-gate.md "Follow-ups alone never make a FINDINGS verdict"
+# Codex review of 74519d5, blocker 1: CI reads file names NUL-separated and fails on an unreadable one.
+need .github/workflows/ci.yml "git ls-files -z tools"
+need .github/workflows/ci.yml "while IFS= read -r -d '' f; do"
+need .github/workflows/ci.yml 'cannot read $f'
+forbid .github/workflows/ci.yml "done < <(git ls-files tools)"
+need .github/workflows/ci.yml "contents: read"
+need .github/workflows/ci.yml "claude plugin validate ."
+need tools/bot/review-status.sh "context=codex-review"
+need .claude/crew64.json '"bot_identity": true'
 
 # Decision 0005: the defaults file validates, and every model id it ships
 # appears in the docs/05 ladder table, so the table and the file cannot drift.

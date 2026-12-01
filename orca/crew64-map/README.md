@@ -3,7 +3,7 @@
 An Orca sidebar panel that shows the focused repository's crew64 plan: one row per task with its
 state (colour and word), tier, rung, mode, model, review cycles, escalations, tokens and links,
 and footer totals for the plan. Design: `docs/superpowers/specs/2026-11-19-crew64-map-design.md`;
-decision: `docs/decisions/0010-crew64-map.md`.
+decision: `docs/decisions/0013-crew64-map.md`.
 
 The panel only shows. It never stops, dispatches, approves or edits; it opens links (a task's
 worktree in Orca, its pull request in the browser) and switches which plan or repository it views.
@@ -25,7 +25,7 @@ Orca transpiles both entry files when they load, so there is no build step.
 ## Install
 
 A plugin belongs to one Orca server, and its worker reads that server's ledger, git and `gh`. Install
-it on each Orca server whose repositories it should map (decision 0010):
+it on each Orca server whose repositories it should map (decision 0013):
 
 ```sh
 orca plugin install <folder or repo> --approve

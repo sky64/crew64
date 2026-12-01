@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unit test for tools/crew64_ledger.py: the crew64-map log writer and reader
-# (decision 0010). Runs against throwaway repositories with a throwaway state
+# (decision 0013). Runs against throwaway repositories with a throwaway state
 # directory. Exit 0 = all pass.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
