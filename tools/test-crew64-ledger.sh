@@ -82,6 +82,11 @@ got="$(L "$R" show --json | J "($t2['model_id'],$t2['launch'])")"
 L "$R" record --plan "$P" --task 2 --event dispatched --field worktree=/w/two >/dev/null
 got="$(L "$R" show --json | J "$t2['launch']")"
 [ "$got" = "dispatched" ] && ok "launch_kind_follows_the_last_launch" || bad "launch_kind_follows_the_last_launch: $got"
+L "$R" record --plan "$P" --task 3 --event dispatched --field worktree=/w/three --field dispatch=ctx_old >/dev/null
+L "$R" record --plan "$P" --task 3 --event dispatched --field worktree=/w/three >/dev/null
+t3='[t for t in d["plans"][0]["tasks"] if t["task"]==3][0]'
+got="$(L "$R" show --json | J "($t3['dispatch'],$t3['worktree'])")"
+[ "$got" = "(None, '/w/three')" ] && ok "redispatch_without_id_clears_the_old_dispatch" || bad "redispatch_without_id_clears_the_old_dispatch: $got"
 
 # repo_json_written
 rj="$(L "$R" path)/repo.json"

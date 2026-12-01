@@ -98,6 +98,10 @@ test('finishedWorkerSucceededIsWorkingUntilThePr', () => {
   assert.equal(first(ledger([task({ pr: 8, pr_url: 'u' })]), { ...done, prs }).state, 'review')
   const other = live({ finishedWorkers: [{ dispatchId: 'ctx_other', path: WT, outcome: 'succeeded' }] })
   assert.equal(first(ledger([task()]), other).state, 'unknown')
+  // A redispatch logged without an id never inherits the earlier attempt's worker (Codex cycle 2):
+  // the ledger clears dispatch on each launch, so fold sees null and stays unknown.
+  const old = live({ finishedWorkers: [{ dispatchId: 'ctx_old', path: WT, outcome: 'failed' }] })
+  assert.equal(first(ledger([task({ dispatch: null })]), old).state, 'unknown')
   // A task without a dispatch id never joins a finished worker without one.
   const anonymous = live({ finishedWorkers: [{ dispatchId: null, path: WT, outcome: 'failed' }] })
   assert.equal(first(ledger([task({ dispatch: null })]), anonymous).state, 'unknown')

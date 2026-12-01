@@ -222,8 +222,10 @@ def _apply(task: dict, ev: dict) -> None:
         # Which kind of launch started the current attempt: the panel tells a native task from a
         # delegated one by this, never by a missing dispatch id. A new launch names its own
         # model: an earlier launch's confirmed id no longer applies, with or without a model field.
+        # Its dispatch id is the new attempt's or none: an earlier attempt's id would join its worker.
         task["launch"] = kind
         task["model_id"] = None
+        task["dispatch"] = None
     for key in SETS.get(kind, ()):
         if key in ev and key in task:
             task[key] = ev[key]
