@@ -515,6 +515,21 @@ mcase False "entry inside a bind of a subdirectory" /mnt/b/sub/x /mnt/b/sub '[["
 mcase False "btrfs bind below a subvolume"         /mnt/b/sub/x /mnt/b/sub "[$ROOTFS, [\"/mnt/b\", \"/@home/u/repo/docs\", \"btrfs\", \"rw,subvol=/@home\"]]"
 mcase True  "a mount elsewhere does not matter"    /dev/shm/a/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"], ["/dev/shm/b", "/home/u/repo", "ext4", "rw"]]'
 mcase False "unreadable mount table"               /dev/shm/a/x /dev/shm/a 'null'
+# Codex review cycle 2: mountinfo escapes spaces and backslashes as \ooo in the
+# root field and inside option values; both sides are decoded before comparing.
+pcase() { # expected label mountinfo-line
+  local got; got="$(python3 -I -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1]); guard = importlib.util.module_from_spec(spec); spec.loader.exec_module(guard)
+row = guard._parse_mountinfo_line(sys.argv[2])
+print(row is not None and guard.allow_mounts_ok(row[0] + "/u/x", row[0] + "/u", [row]))' "$HOOK" "$3" 2>&1)"
+  if [ "$got" = "$1" ]; then echo "ok   parsed allow=$got  $2"; else echo "FAIL parsed allow=$got (want $1)  $2"; fail=1; fi
+}
+pcase True  "btrfs subvolume with a space"     '137 33 0:30 /@my\040home /home rw,relatime shared:1 - btrfs /dev/sdb2 rw,subvolid=257,subvol=/@my\040home'
+pcase True  "btrfs subvolume with a backslash" '137 33 0:30 /@a\134b /home rw,relatime shared:1 - btrfs /dev/sdb2 rw,subvol=/@a\134b'
+pcase True  "plain btrfs subvolume"            '137 33 0:30 /@home /home rw,relatime shared:1 - btrfs /dev/sdb2 rw,subvol=/@home'
+pcase False "btrfs bind of a subdirectory"     '137 33 0:30 /@home/u/repo /home rw,relatime shared:1 - btrfs /dev/sdb2 rw,subvol=/@home'
+pcase True  "mount point with a space"         '140 33 0:50 / /mnt/a\040b rw shared:1 - tmpfs tmpfs rw'
 # Real bind mounts in an unprivileged user and mount namespace, where available.
 if unshare -rm true 2>/dev/null; then
   mkdir -p "$M/docs"; printf 'tracked\n' > "$M/docs/tracked.txt"

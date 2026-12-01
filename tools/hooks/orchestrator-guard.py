@@ -112,31 +112,40 @@ def inside_repository(path: str) -> bool:
         return True
 
 
+_OCTAL_ESCAPE = re.compile(r"\\([0-7]{3})")
+
+
+def _unescape(raw: str) -> str:
+    """Decode mountinfo's \\ooo escapes (space, tab, newline, backslash and
+    any other byte the kernel escapes) in one pass, so a decoded backslash is
+    never read as the start of another escape."""
+    return _OCTAL_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), raw)
+
+
+def _parse_mountinfo_line(line: str):
+    """(real mount point, root within its filesystem, fstype, super options)
+    for one /proc/self/mountinfo line, or None when it has no " - " separator
+    or too few fields. Super options are split on "," before each value is
+    decoded (Codex review of PR 51, cycle 2: subvol=/@my\\040home)."""
+    head, sep, tail = line.partition(" - ")
+    fields = head.split(" ")
+    if not sep or len(fields) < 5:
+        return None
+    rest = tail.split(" ") if tail else []
+    fstype = _unescape(rest[0]) if rest else ""
+    super_opts = tuple(_unescape(o) for o in rest[2].split(",")) if len(rest) > 2 else ()
+    return (os.path.realpath(_unescape(fields[4])), _unescape(fields[3]), fstype, super_opts)
+
+
 def _mount_table():
-    """(mount point, root within its filesystem, fstype, super options) for
-    every mount this process sees, from /proc/self/mountinfo. None when it
-    cannot be read."""
+    """_parse_mountinfo_line for every mount this process sees. None when
+    /proc/self/mountinfo cannot be read."""
     try:
         with open("/proc/self/mountinfo", encoding="utf-8") as fh:
             lines = fh.read().splitlines()
     except OSError:
         return None
-    out = []
-    for line in lines:
-        head, sep, tail = line.partition(" - ")
-        fields = head.split(" ")
-        if not sep or len(fields) < 5:
-            continue
-        rest = tail.split(" ") if tail else []
-        fstype = rest[0] if rest else ""
-        super_opts = rest[2] if len(rest) > 2 else ""
-        decoded = []
-        for raw in (fields[4], fields[3]):
-            for esc, ch in (("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")):
-                raw = raw.replace(esc, ch)
-            decoded.append(raw)
-        out.append((os.path.realpath(decoded[0]), decoded[1], fstype, super_opts))
-    return out
+    return [row for row in map(_parse_mountinfo_line, lines) if row is not None]
 
 
 def _mounts():
@@ -589,7 +598,8 @@ def allow_mounts_ok(real_target: str, real_root: str, table) -> bool:
     _, mount_root, fstype, opts = containing
     if mount_root == "/":
         return True
-    return fstype == "btrfs" and f"subvol={mount_root}" in opts.split(",")
+    options = opts.split(",") if isinstance(opts, str) else opts
+    return fstype == "btrfs" and f"subvol={mount_root}" in options
 
 
 def allowed_target(target, roots) -> bool:
