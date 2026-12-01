@@ -310,3 +310,76 @@ test('unlistedFocusIdIsAnErrorViewNotAnotherRepository', async () => {
     assert.deepEqual(v.candidates.map((c) => c.id), ['B'])
   } finally { await worker.deactivate() }
 })
+
+// --- correction cycle 3 -------------------------------------------------------------------
+
+test('doneEventRetiresEventOnlyLiveness', async () => {
+  const s = stub(async () => baseLive([{ worktreePath: WT, status: 'waiting', ids: ['sh'], agent: false }]))
+  const { worker } = await mountStub(s)
+  try {
+    await worker.request('view')
+    await worker.emit('agent.status.changed', { workspaceId: 'w', paneKey: 'tab:sh', terminalId: 'sh', state: 'working', receivedAt: 1 })
+    assert.equal(((await worker.request('view')) as MapView).rows[0].state, 'working')
+    // The agent ends and the terminal stays as a shell.
+    await worker.emit('agent.status.changed', { workspaceId: 'w', paneKey: 'tab:sh', terminalId: 'sh', state: 'done', receivedAt: 2 })
+    assert.equal(((await worker.request('view')) as MapView).rows[0].state, 'unknown')
+  } finally { await worker.deactivate() }
+})
+
+test('doneEventAloneIsNotAgentEvidence', async () => {
+  const s = stub(async () => baseLive([{ worktreePath: WT, status: 'waiting', ids: ['sh'], agent: false }]))
+  const { worker } = await mountStub(s)
+  try {
+    await worker.request('view')
+    await worker.emit('agent.status.changed', { workspaceId: 'w', paneKey: 'p', terminalId: 'sh', state: 'done', receivedAt: 1 })
+    assert.equal(((await worker.request('view')) as MapView).rows[0].state, 'unknown')
+  } finally { await worker.deactivate() }
+})
+
+test('waitingEventStillCountsAsALiveAgent', async () => {
+  const s = stub(async () => baseLive([{ worktreePath: WT, status: 'waiting', ids: ['sh'], agent: false }]))
+  const { worker } = await mountStub(s)
+  try {
+    await worker.request('view')
+    await worker.emit('agent.status.changed', { workspaceId: 'w', paneKey: 'p', terminalId: 'sh', state: 'waiting', receivedAt: 1 })
+    assert.equal(((await worker.request('view')) as MapView).rows[0].state, 'working')
+  } finally { await worker.deactivate() }
+})
+
+test('truncatedWorkspaceListNeverInfersAUniqueFocus', async () => {
+  const { worker } = await mount({
+    'workspace.list': { workspaces: [ws('B', `${REPO}/wt`, 'main', 'main')], truncated: true },
+    'workspace.readContext': { branch: 'main', displayName: 'main', terminals: [] }
+  })
+  try {
+    const v = (await worker.request('view')) as MapView
+    assert.notEqual(v.status, 'ok')
+    assert.equal(v.status, 'error')
+    assert.ok(v.notes.some((n) => /incomplete/i.test(n)))
+  } finally { await worker.deactivate() }
+})
+
+test('shellBesideALiveWorkerRecordIsUnknownThroughTheRealSource', async () => {
+  const SHIM = '/h/.config/orca/linux-orca-cli-shim/orca'
+  const ledger = { ...LEDGER, plans: [{ plan: 'docs/plans/new.md', last_ts: '', tasks: [task(1, { worktree: WT, branch: 'sky64/t1', last_event: 'dispatched' })] }] }
+  const exec: ExecFn = async (cmd, args) => {
+    if (cmd === 'git') return `${REPO}/.git\n`
+    if (cmd === 'python3') return args[2] === 'path' ? 'null\n' : JSON.stringify(ledger)
+    if (cmd === 'gh') return '[]'
+    if (args[0] === 'worktree') return JSON.stringify({ result: { worktrees: [{ path: REPO, repoId: 'r', branch: 'main' }, { path: WT, repoId: 'r', branch: 'refs/heads/sky64/t1' }] } })
+    if (args[0] === 'terminal') return JSON.stringify({ result: { terminals: [{ handle: 'term_shell', worktreePath: WT, connected: true, orphaned: false }] } })
+    if (args[1] === 'worker-list') return JSON.stringify({ result: { workers: [{ dispatchId: 'ctx', taskId: 'task', liveness: 'live', terminal: 'term_worker', workspace: `r::${WT}` }] } })
+    return JSON.stringify({ result: { messages: [] } })
+  }
+  const files = { '/c/tools/crew64_ledger.py': '', [SHIM]: '' }
+  const fs = { readdir: async () => [], readFile: async () => { throw new Error('none') }, exists: async (p: string) => p in files, realpath: async (p: string) => p, isSymlink: async () => false }
+  const source = new LocalSource({ exec, fs, home: '/h', env: {}, now: () => Date.now(), settings: async () => ({ crew64Root: '/c' }) })
+  const { worker } = await mount({
+    'workspace.list': { workspaces: [{ id: 'w', kind: 'worktree', name: 'task', path: WT, branch: 'sky64/t1', hostId: 'local' }], truncated: false },
+    'workspace.readContext': { branch: 'sky64/t1', displayName: 'task', terminals: [] }
+  }, source)
+  try {
+    const v = (await worker.request('view')) as MapView
+    assert.equal(v.rows[0].state, 'unknown')
+  } finally { await worker.deactivate() }
+})

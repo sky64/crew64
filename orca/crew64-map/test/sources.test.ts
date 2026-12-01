@@ -7,7 +7,7 @@ const REPO = '/home/u/repo'
 const SHIM = '/home/u/.config/orca/linux-orca-cli-shim/orca'
 const LEDGER = { repo: null, plans: [], skipped_lines: 0 }
 
-type Routes = Record<string, string | Error | (() => string)>
+type Routes = Record<string, string | Error | ((line: string) => string)>
 
 /** A fake execFile: routes are keyed `cmd arg0 arg1…`, the first route whose key prefixes the call wins. */
 function harness(routes: Routes, files: Record<string, string> = {}, opts: { settings?: Record<string, string>; env?: Record<string, string> } = {}) {
@@ -19,7 +19,7 @@ function harness(routes: Routes, files: Record<string, string> = {}, opts: { set
     if (key === undefined) throw Object.assign(new Error(`no route for ${line}`), { code: 'ENOENT' })
     const r = routes[key]
     if (r instanceof Error) throw r
-    return typeof r === 'function' ? r() : r
+    return typeof r === 'function' ? r(line) : r
   }
   let now = 1_000_000
   const fs = {
@@ -115,7 +115,7 @@ const cli = (extra: Routes = {}): Routes => ({
   }),
   [`${SHIM} orchestration worker-list`]: JSON.stringify({
     result: { workers: [
-      { dispatchId: 'ctx_1', taskId: 'task_1', liveness: 'live', workspace: "r::a b'c" },
+      { dispatchId: 'ctx_1', taskId: 'task_1', liveness: 'live', terminal: 'term_1', workspace: "r::a b'c" },
       { dispatchId: 'ctx_old', taskId: 'task_0', liveness: 'exited', workspace: `r::${REPO}` }
     ] }
   }),
@@ -138,7 +138,7 @@ test('pathsWithSpacesAndQuotes', async () => {
   assert.deepEqual(live.terminals, [
     { worktreePath: "a b'c", status: 'waiting', ids: ['term_1', 'pty1', 'tab1:leaf1', 'leaf1'], agent: true },
     { worktreePath: REPO, status: 'gone', ids: ['term_3'], agent: false },
-    { worktreePath: "a b'c", status: 'waiting', ids: ['term_4', 'tab1:leaf2', 'leaf2'], agent: true }
+    { worktreePath: "a b'c", status: 'waiting', ids: ['term_4', 'tab1:leaf2', 'leaf2'], agent: false }
   ])
   assert.deepEqual(live.needsInput, ["a b'c"])
 })
@@ -332,4 +332,71 @@ test('newestPlanSkipsSymlinksAndReadsNextRealFile', async () => {
   await r.symlink(join(r.dir, 'outside.md'), join(r.plans, '2026-09-09-z.md'))
   const s = await realSource()
   assert.equal(await s.planFile(r.repo), 'A')
+})
+
+// --- correction cycle 3 -------------------------------------------------------------------
+
+const WT = '/wt'
+const wl = (extra: Record<string, unknown> = {}) => ({ dispatchId: 'ctx_w', taskId: 'task_w', liveness: 'live', terminal: 'term_worker', workspace: `r::${WT}`, ...extra })
+const orcaRoutes = (workers: unknown, terminals: unknown[], extra: Routes = {}): Routes => ({
+  [`${SHIM} worktree list`]: JSON.stringify({ result: { worktrees: [{ id: `r::${REPO}`, path: REPO, repoId: 'r', branch: 'main' }, { id: `r::${WT}`, path: WT, repoId: 'r', branch: 'sky64/t1' }] } }),
+  [`${SHIM} terminal list`]: JSON.stringify({ result: { terminals } }),
+  [`${SHIM} orchestration worker-list`]: typeof workers === 'function' ? (workers as (l: string) => string) : JSON.stringify({ result: { workers } }),
+  [`${SHIM} orchestration inbox`]: '{"result":{"messages":[]}}',
+  gh: '[]',
+  ...extra
+})
+const term = (handle: string, extra: Record<string, unknown> = {}) => ({ handle, worktreePath: WT, connected: true, orphaned: false, ...extra })
+
+test('workerLivenessNeedsItsOwnListedTerminalNotAShellInTheWorktree', async () => {
+  // The worker's terminal is no longer listed; only a shell is.
+  const a = harness(orcaRoutes([wl()], [term('term_shell')]), { [SHIM]: '' })
+  const live = await a.source.live(REPO, [WT])
+  assert.deepEqual(live.terminals.map((t) => [t.ids?.[0], t.agent]), [['term_shell', false]])
+  // The worker's terminal is listed but gone; the connected shell is still not the worker.
+  const b = harness(orcaRoutes([wl()], [term('term_worker', { connected: false }), term('term_shell')]), { [SHIM]: '' })
+  assert.deepEqual((await b.source.live(REPO, [WT])).terminals.map((t) => [t.ids?.[0], t.status, t.agent]), [['term_worker', 'gone', false], ['term_shell', 'waiting', false]])
+  // Its own connected terminal in its own workspace is the worker.
+  const c = harness(orcaRoutes([wl()], [term('term_worker'), term('term_shell')]), { [SHIM]: '' })
+  assert.deepEqual((await c.source.live(REPO, [WT])).terminals.map((t) => [t.ids?.[0], t.agent]), [['term_worker', true], ['term_shell', false]])
+  // The same handle in another workspace does not count.
+  const d = harness(orcaRoutes([wl({ workspace: 'r::/elsewhere' })], [term('term_worker')]), { [SHIM]: '' })
+  assert.deepEqual((await d.source.live(REPO, [WT])).terminals.map((t) => t.agent), [false])
+})
+
+const page = (workers: unknown[], next?: string) => JSON.stringify({ result: { workers, ...(next ? { nextCursor: next } : {}) } })
+
+test('twoPageWorkerInventoryFindsTheLiveWorkerOnPageTwo', async () => {
+  const old = Array.from({ length: 100 }, (_, i) => ({ dispatchId: `ctx_${i}`, taskId: `task_${i}`, liveness: 'exited', terminal: `t${i}`, workspace: 'r::/old' }))
+  const h = harness(orcaRoutes((line: string) => (line.includes('--cursor C1') ? page([wl()]) : page(old, 'C1')), [term('term_worker')], {
+    [`${SHIM} orchestration inbox`]: JSON.stringify({ result: { messages: [{ type: 'escalation', handled: false, from: 'x', payload: { dispatchId: 'ctx_w' } }] } })
+  }), { [SHIM]: '' })
+  const live = await h.source.live(REPO, [WT])
+  assert.deepEqual(live.terminals.map((t) => t.agent), [true])
+  assert.deepEqual(live.needsInput, [WT])
+  assert.equal(h.calls.filter((c) => c.args.includes('worker-list')).length, 2)
+  assert.ok(!h.source.notes().some((n) => /incomplete/i.test(n)))
+})
+
+test('workerInventoryBeyondTheBoundIsPartialNotProofOfAbsence', async () => {
+  const h = harness(orcaRoutes((line: string) => page([], `C${line.length}`), [term('term_worker')]), { [SHIM]: '' })
+  const live = await h.source.live(REPO, [WT])
+  assert.ok(h.calls.filter((c) => c.args.includes('worker-list')).length <= 10)
+  assert.ok(h.source.notes().some((n) => /worker inventory is incomplete/i.test(n)))
+  assert.deepEqual(live.terminals.map((t) => t.agent), [false])
+})
+
+test('truncatedTerminalAndWorktreeListsAreRetriedThenNotedWhenStillPartial', async () => {
+  let asked = 0
+  const h = harness(orcaRoutes([], [], {
+    [`${SHIM} terminal list`]: (line: string) => {
+      asked++
+      return JSON.stringify({ result: { terminals: [term('term_a')], truncated: !line.includes('--limit 5000') || true } })
+    },
+    [`${SHIM} worktree list`]: JSON.stringify({ result: { worktrees: [{ id: `r::${REPO}`, path: REPO, repoId: 'r', branch: 'main' }], truncated: true } })
+  }), { [SHIM]: '' })
+  await h.source.live(REPO, [])
+  assert.equal(asked, 2)
+  assert.ok(h.source.notes().some((n) => /terminal inventory is incomplete/i.test(n)))
+  assert.ok(h.source.notes().some((n) => /worktree inventory is incomplete/i.test(n)))
 })

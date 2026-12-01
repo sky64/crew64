@@ -59,7 +59,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   activateWith(orca, { source: new LocalSource(realConfig(settings)), watch: realWatch })
 }
 
-type AgentState = { state: 'working' | 'blocked' | 'waiting'; workspaceId: string; at: number }
+type AgentState = { state: 'working' | 'blocked' | 'waiting'; workspaceId: string; at: number; keys: string[] }
 
 export function activateWith(orca: OrcaWorkerApi, deps: Deps): void {
   const { source } = deps
@@ -95,12 +95,17 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): void {
   type Chosen = { root: string; workspaces: Workspace[] } | { view: MapView }
 
   async function chooseRepo(): Promise<Chosen> {
-    const listed = (await orca.host.call('workspace.list')).workspaces
+    const inventory = await orca.host.call('workspace.list')
+    const listed = inventory.workspaces
     const workspaces = listed.filter((w) => w.hostId === null || w.hostId === 'local')
     const ctx = (await orca.host.call('workspace.readContext')) as
       | { branch: string; displayName: string; workspaceId?: string }
       | null
     const focus = resolveFocus(ctx, workspaces)
+    // A partial inventory can only confirm a focus the host named by id; a name match could be one of several.
+    if (inventory.truncated && !(ctx?.workspaceId && focus.kind === 'one')) {
+      return { view: emptyView('error', ["Orca's workspace list is incomplete, so the focused workspace cannot be identified."]) }
+    }
     const pick = async (w: Workspace): Promise<Chosen> => {
       const root = await rootOf(w.path)
       return root ? { root, workspaces } : { view: emptyView('error', [`${w.name} is not in a git repository`]) }
@@ -273,8 +278,19 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): void {
   }
   orca.events.on('agent.status.changed', (e) => {
     if (e.workspaceId === null) return
-    const entry: AgentState = { state: e.state === 'done' ? 'waiting' : e.state, workspaceId: e.workspaceId, at: e.receivedAt }
-    for (const key of [e.terminalId, e.paneKey]) if (key) agentStates.set(key, entry)
+    const keys = [e.terminalId, e.paneKey].filter((k): k is string => !!k)
+    // Whatever this event's identities named before is replaced, every alias of it included.
+    for (const key of keys) {
+      for (const alias of agentStates.get(key)?.keys ?? []) agentStates.delete(alias)
+      agentStates.delete(key)
+    }
+    if (e.state === 'done') {
+      // A finished agent is no evidence of a live one; re-list the workers to see whether another runs.
+      snapshot = null
+    } else {
+      const entry: AgentState = { state: e.state, workspaceId: e.workspaceId, at: e.receivedAt, keys }
+      for (const key of keys) agentStates.set(key, entry)
+    }
     schedule()
   })
 

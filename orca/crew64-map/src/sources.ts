@@ -13,6 +13,10 @@ import type { LedgerShow, Live } from './protocol'
 const TIMEOUT_MS = 10_000
 const MAX_BUFFER = 8 * 1024 * 1024
 const GH_INTERVAL_MS = 60_000
+const PAGE_SIZE = 100
+const MAX_PAGES = 10
+const LIST_LIMIT = 500
+const LIST_LIMIT_MAX = 5000
 const PLANS_DIR = 'docs/superpowers/plans'
 
 export type ExecFn = (cmd: string, args: string[], opts: { cwd?: string }) => Promise<string>
@@ -226,56 +230,86 @@ export class LocalSource implements Source {
     return null
   }
 
-  private async orcaJson(cli: string, args: string[], key: string): Promise<Record<string, unknown>[] | null> {
+  /** Runs one Orca CLI listing and returns its rows with the paging facts, or null when the call fails. */
+  private async orcaPage(cli: string, args: string[], key: string): Promise<{ rows: Record<string, unknown>[]; truncated: boolean; next: string | null } | null> {
     try {
-      const out = JSON.parse(await this.cfg.exec(cli, [...args, '--json'], {})) as unknown
-      return asList(asRecord(asRecord(out).result)[key])
+      const result = asRecord(asRecord(JSON.parse(await this.cfg.exec(cli, [...args, '--json'], {})) as unknown).result)
+      return {
+        rows: asList(result[key]),
+        truncated: result.truncated === true,
+        next: str(result.nextCursor) ?? str(asRecord(result.page).nextCursor)
+      }
     } catch {
       this.note(`the orca CLI call "${args.slice(0, 2).join(' ')}" failed`)
       return null
     }
   }
 
+  /** A cursor-paged listing followed to its end, up to MAX_PAGES; `complete` is false when it was cut short. */
+  private async orcaPaged(cli: string, args: string[], key: string): Promise<{ rows: Record<string, unknown>[]; complete: boolean } | null> {
+    const rows: Record<string, unknown>[] = []
+    let cursor: string | null = null
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const got = await this.orcaPage(cli, cursor === null ? args : [...args, '--cursor', cursor], key)
+      if (got === null) return null
+      rows.push(...got.rows)
+      if (got.next === null) return { rows, complete: true }
+      cursor = got.next
+    }
+    return { rows, complete: false }
+  }
+
+  /** A listing with a `--limit` and a `truncated` flag: asked again with a larger limit once. */
+  private async orcaLimited(cli: string, args: string[], key: string): Promise<{ rows: Record<string, unknown>[]; complete: boolean } | null> {
+    const first = await this.orcaPage(cli, [...args, '--limit', String(LIST_LIMIT)], key)
+    if (first === null || !first.truncated) return first && { rows: first.rows, complete: true }
+    const more = await this.orcaPage(cli, [...args, '--limit', String(LIST_LIMIT_MAX)], key)
+    return more && { rows: more.rows, complete: !more.truncated }
+  }
+
   private async readOrca(repoRoot: string, taskPaths: string[], live: Live): Promise<void> {
     const cli = await this.orcaCli()
     if (cli === null) return
-    const all = await this.orcaJson(cli, ['worktree', 'list'], 'worktrees')
-    if (all === null) return
+    const listed = await this.orcaLimited(cli, ['worktree', 'list'], 'worktrees')
+    if (listed === null) return
+    if (!listed.complete) this.note('the worktree inventory is incomplete: some task worktrees may be missing from the map')
+    const all = listed.rows
     const repoId = str(all.find((w) => w.path === repoRoot)?.repoId)
     const own = all.filter((w) => (repoId !== null ? w.repoId === repoId : taskPaths.includes(String(w.path))) || w.path === repoRoot)
     const paths = new Set(own.map((w) => String(w.path)))
     live.worktrees = own.map((w) => ({ path: String(w.path), branch: String(w.branch ?? '').replace(/^refs\/heads\//, '') }))
     // Supervised workers: the only source that tells an agent from a plain shell, and the join
     // for escalations (their messages carry dispatch and task ids, not terminal handles).
-    const workers = await this.orcaJson(cli, ['orchestration', 'worker-list', '--limit', '100'], 'workers')
+    const inventory = await this.orcaPaged(cli, ['orchestration', 'worker-list', '--limit', String(PAGE_SIZE)], 'workers')
+    if (inventory !== null && !inventory.complete) this.note('the worker inventory is incomplete: a long-running worker may be missing, so its task can show as unknown')
+    const workers = inventory?.rows ?? null
     const liveWorkers = (workers ?? []).filter((w) => w.liveness === 'live')
     const workerPath = (w: Record<string, unknown>): string | null => {
       const workspace = str(w.workspace)
       const at = workspace?.indexOf('::') ?? -1
       return workspace !== null && at >= 0 ? workspace.slice(at + 2) : null
     }
-    const agentPaths = new Set(liveWorkers.flatMap((w) => workerPath(w) ?? []))
-    const terminals = await this.orcaJson(cli, ['terminal', 'list'], 'terminals')
-    if (terminals === null) return
-    live.terminals = terminals
+    const terminalList = await this.orcaLimited(cli, ['terminal', 'list'], 'terminals')
+    if (terminalList === null) return
+    if (!terminalList.complete) this.note('the terminal inventory is incomplete: some terminals may be missing from the map')
+    live.terminals = terminalList.rows
       .filter((t) => paths.has(String(t.worktreePath)))
       .map((t) => {
-        const ids = [str(t.handle), str(t.ptyId), t.tabId && t.leafId ? `${String(t.tabId)}:${String(t.leafId)}` : null, str(t.leafId)]
-        return {
-          worktreePath: String(t.worktreePath),
-          status: t.connected === false || t.orphaned === true ? ('gone' as const) : ('waiting' as const),
-          ids: ids.filter((i): i is string => i !== null),
-          agent: agentPaths.has(String(t.worktreePath))
-        }
+        const ids = [str(t.handle), str(t.ptyId), t.tabId && t.leafId ? `${String(t.tabId)}:${String(t.leafId)}` : null, str(t.leafId)].filter((i): i is string => i !== null)
+        const connected = !(t.connected === false || t.orphaned === true)
+        // Only a connected terminal that a live worker record names, in that worker's workspace, is the worker.
+        const isWorker = connected && liveWorkers.some((w) => workerPath(w) === String(t.worktreePath) && str(w.terminal) !== null && ids.includes(String(w.terminal)))
+        return { worktreePath: String(t.worktreePath), status: connected ? ('waiting' as const) : ('gone' as const), ids, agent: isWorker }
       })
     if (workers === null) {
       this.note('escalations are not mapped: the orca worker listing is unavailable')
       return
     }
-    const inbox = await this.orcaJson(cli, ['orchestration', 'inbox', '--limit', '100'], 'messages')
+    const inbox = await this.orcaPage(cli, ['orchestration', 'inbox', '--limit', String(PAGE_SIZE)], 'messages')
     if (inbox === null) return
+    if (inbox.rows.length >= PAGE_SIZE) this.note(`only the newest ${PAGE_SIZE} orchestration messages were read, so an older escalation may be missing`)
     const found = new Set<string>()
-    for (const m of inbox.filter((x) => x.type === 'escalation' && x.handled === false)) {
+    for (const m of inbox.rows.filter((x) => x.type === 'escalation' && x.handled === false)) {
       const payload = asRecord(m.payload)
       const dispatch = str(payload.dispatchId)
       const taskId = str(payload.taskId)
