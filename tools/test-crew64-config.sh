@@ -327,4 +327,29 @@ out="$(run "$M" check "$M/.claude/crew64.json")"; rc=$?
 out="$(python3 -I -c 'import json,sys; h=json.load(open(sys.argv[1]))["platform"]["hosts"]; print(any("2" in (e.get("dsh_profiles") or {}) for e in h.values()))' "$EXAMPLE")"
 [ "$out" = "False" ] && ok "the example config sets no rung 2 overlay" || bad "example dsh_profiles 2: $out"
 
+# 28. fix 22 (2026-12-01): guard.allow_paths, absolute or ~ paths outside any
+# repository that the guard lets the file write tools reach. check validates
+# the shape; allow_paths() expands ~ from the password database, never $HOME.
+setguard() { mkdir -p "$M/.claude"; python3 -I -c '
+import json,sys
+d=json.load(open(sys.argv[1])); d["guard"]=json.loads(sys.argv[2]); json.dump(d,open(sys.argv[3],"w"))' "$DEFAULTS" "$1" "$M/.claude/crew64.json"; }
+setguard '{"allow_paths": ["/opt/owner-approved", "~/.agents/auto-skills"]}'
+out="$(run "$M" check "$M/.claude/crew64.json")"; rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] && ok "check guard.allow_paths absolute and ~ → exit 0" || bad "check allow_paths ok: rc=$rc out=$out"
+for v in '[]' '{"allow_paths": "/x"}' '{"allow_paths": ["rel/dir"]}' '{"allow_paths": ["/a/../b"]}' '{"allow_paths": ["/"]}' '{"allow_paths": ["~"]}' '{"allow_paths": ["~other/x"]}' '{"allow_paths": [3]}'; do
+  setguard "$v"
+  out="$(run "$M" check "$M/.claude/crew64.json")"; rc=$?
+  [ "$rc" = 1 ] && case "$out" in *"guard"*) true;; *) false;; esac && ok "check guard $v → exit 1" || bad "check guard $v: rc=$rc out=$out"
+done
+setguard '{"allow_paths": ["/opt/x/", "~/.agents/auto-skills", "rel"]}'
+out="$(cd "$M" && HOME=/elsewhere python3 -I -c '
+import sys; sys.path.insert(0, sys.argv[1]); import crew64_config as c
+print(c.allow_paths(c.load_config(c.trusted_root(".")), home="/h/u"))' "$ROOT/tools" 2>&1)"
+[ "$out" = "['/opt/x', '/h/u/.agents/auto-skills']" ] && ok "allow_paths normalizes, expands ~ from the given home, drops invalid" || bad "allow_paths: $out"
+out="$(cd "$M" && python3 -I -c '
+import sys; sys.path.insert(0, sys.argv[1]); import crew64_config as c
+print(c.allow_paths(None), c.allow_paths({"guard": {"allow_paths": "/x"}}))' "$ROOT/tools" 2>&1)"
+[ "$out" = "[] []" ] && ok "allow_paths without a config or with a bad shape → empty" || bad "allow_paths empty: $out"
+rm -f "$M/.claude/crew64.json"
+
 exit $fail

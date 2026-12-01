@@ -16,6 +16,10 @@ Decision rules:
   or $TMPDIR, and Claude Code memory files under
   <home>/.claude/projects/<dir>/memory/, home from the password database
   (scratch_target, memory_target). Bash is unchanged.
+- From either: the file write tools may target a path below an entry of
+  guard.allow_paths in the trusted main checkout's config (allowed_target,
+  fix 22): owner-approved directories outside any repository, such as
+  ~/.agents/auto-skills. Same strictness as the memory rule.
 - Malformed hook input (not JSON, not an object, no tool_name) is denied.
 
 Bash parsing: the whole command is tokenized once with shlex in POSIX mode
@@ -545,6 +549,53 @@ def in_worktree(cwd: str) -> bool:
     return git_dir != common
 
 
+def _below(path: str, root: str) -> bool:
+    """True when path is strictly below root."""
+    return path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def allowed_target(target, roots) -> bool:
+    """True when target is a file below one of roots (guard.allow_paths, fix 22):
+    absolute, in normal form, no '..' segment; the unresolved path below the
+    root as written or resolved, the real path below the resolved root;
+    existing components resolve strictly; an existing target has one link;
+    neither the root nor the target lies inside a repository. Any error
+    while checking denies."""
+    try:
+        if not isinstance(target, str) or not os.path.isabs(target):
+            return False
+        if ".." in target.split(os.sep) or target != os.path.normpath(target):
+            return False
+        real, exists = _resolve_existing(target)
+        for root in roots:
+            if not (isinstance(root, str) and os.path.isabs(root)):
+                continue
+            real_root = os.path.realpath(root, strict=True)
+            if inside_repository(root) or inside_repository(real_root):
+                continue
+            if not (_below(target, os.path.normpath(root)) or _below(target, real_root)):
+                continue
+            if not _below(real, real_root):
+                continue
+            if exists and os.stat(real).st_nlink > 1:
+                return False
+            return not (inside_repository(target) or inside_repository(real))
+        return False
+    except Exception:
+        return False
+
+
+def configured_allow_paths(cwd: str) -> list:
+    """guard.allow_paths of the trusted main checkout governing cwd; [] when
+    the reader is unavailable, the root is untrusted or anything fails."""
+    if crew64_config is None:
+        return []
+    try:
+        return crew64_config.allow_paths(crew64_config.load_config(crew64_config.trusted_root(cwd)))
+    except Exception:
+        return []
+
+
 def path_outside_cwd(cwd: str, tool_input: dict):
     """Reason string when the write target is not inside cwd, else None."""
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
@@ -586,6 +637,8 @@ def decide(payload) -> int:
     if tool in WRITE_TOOLS:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
         if isinstance(target, str) and (scratch_target(target) or memory_target(target)):
+            return 0
+        if isinstance(target, str) and allowed_target(target, configured_allow_paths(cwd)):
             return 0
     if in_worktree(cwd):
         if tool in WRITE_TOOLS:

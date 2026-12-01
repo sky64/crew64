@@ -29,9 +29,14 @@ Rules:
   lower-cased, it names a mode. process.native_max_files and
   process.native_max_tool_calls are integers of at least 1, with no
   environment override. Invalid values read as the shipped defaults.
+- Guard allowances (fix 22, 2026-12-01): guard.allow_paths lists absolute or
+  "~/" paths outside any repository that the orchestrator guard lets the file
+  write tools reach. "~" expands from the password database, never $HOME,
+  and there is no environment override: only the trusted file grants them.
 """
 import json
 import os
+import pwd
 import socket
 import subprocess
 import sys
@@ -369,6 +374,37 @@ def status_line(cfg, cwd: str) -> str:
     )
 
 
+def _allow_path_problem(entry):
+    """Why a guard.allow_paths entry is invalid, or None. Shape only: the guard
+    itself refuses an entry that lies inside a repository."""
+    if not isinstance(entry, str) or not (entry.startswith("/") or entry.startswith("~/")):
+        return "must be an absolute path or start with ~/"
+    if ".." in entry.split("/"):
+        return "must not contain a .. segment"
+    rest = entry[2:] if entry.startswith("~/") else entry
+    if all(part in ("", ".") for part in rest.split("/")):
+        return "must name a directory below / or ~, not the root or the home itself"
+    return None
+
+
+def allow_paths(cfg, home=None) -> list:
+    """guard.allow_paths from a trusted config: normalized absolute paths, "~/"
+    expanded from the password database (home is for the unit test). Invalid
+    entries are dropped; no config or a bad shape gives []."""
+    section = cfg.get("guard") if isinstance(cfg, dict) else None
+    entries = section.get("allow_paths") if isinstance(section, dict) else None
+    if not isinstance(entries, list):
+        return []
+    home = pwd.getpwuid(os.getuid()).pw_dir if home is None else home
+    out = []
+    for entry in entries:
+        if _allow_path_problem(entry) is not None:
+            continue
+        path = os.path.join(home, entry[2:]) if entry.startswith("~/") else entry
+        out.append(os.path.normpath(path))
+    return out
+
+
 def check(data) -> list:
     """Problems with a parsed config; empty list means valid."""
     problems = []
@@ -421,6 +457,19 @@ def check(data) -> list:
         root = platform["worktree_root"]
         if not (isinstance(root, str) and root.strip()):
             problems.append("platform.worktree_root must be a path")
+    if "guard" in data:
+        guard = data.get("guard")
+        if not isinstance(guard, dict):
+            problems.append("guard must be an object")
+        elif "allow_paths" in guard:
+            entries = guard["allow_paths"]
+            if not isinstance(entries, list):
+                problems.append("guard.allow_paths must be a list of paths")
+            else:
+                for i, entry in enumerate(entries):
+                    why = _allow_path_problem(entry)
+                    if why:
+                        problems.append(f"guard.allow_paths[{i}] {why}")
     gateway = data.get("gateway")
     if not isinstance(gateway, dict) or gateway.get("kind") not in METERING_KINDS:
         problems.append(f"gateway.kind must be one of {', '.join(METERING_KINDS)}")
