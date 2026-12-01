@@ -494,6 +494,44 @@ run 2 "$W" Write "{\"file_path\":\"$M/x.md\",\"content\":\"hi\"}"               
 rm -f "$M/.claude/crew64.json"; allowcfg "$W" "[\"$A\"]"
 run 2 "$W" Write "{\"file_path\":\"$A/map.json\",\"content\":\"{}\"}"                              # a worktree's own copy is never read
 rm -rf "$W/.claude"
+# Codex review of PR 51, P1: realpath does not see bind mounts. allow_mounts_ok
+# decides from a mount table (point, root, fstype, super options); the cases
+# below use fabricated tables, the namespace cases further down real mounts.
+mcase() { # expected label real_target real_root json_table
+  local got; got="$(python3 -I -c '
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1]); guard = importlib.util.module_from_spec(spec); spec.loader.exec_module(guard)
+table = json.loads(sys.argv[4]); table = None if table is None else [tuple(r) for r in table]
+print(guard.allow_mounts_ok(sys.argv[2], sys.argv[3], table))' "$HOOK" "$3" "$4" "$5" 2>&1)"
+  if [ "$got" = "$1" ]; then echo "ok   allow_mounts_ok=$got  $2"; else echo "FAIL allow_mounts_ok=$got (want $1)  $2"; fail=1; fi
+}
+ROOTFS='["/", "/@", "btrfs", "rw,subvol=/@"]'; HOMEFS='["/home", "/@home", "btrfs", "rw,subvolid=257,subvol=/@home"]'
+mcase True  "btrfs subvolume home"                 /home/u/.agents/s/map.json /home/u/.agents/s "[$ROOTFS, $HOMEFS]"
+mcase True  "tmpfs at its own root"                /dev/shm/a/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"]]'
+mcase False "bind mount at the entry"              /dev/shm/a/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"], ["/dev/shm/a", "/home/u/repo/docs", "ext4", "rw"]]'
+mcase False "bind mount below the entry"           /dev/shm/a/m/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"], ["/dev/shm/a/m", "/home/u/repo/docs", "ext4", "rw"]]'
+mcase False "file bind-mounted onto the target"    /dev/shm/a/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"], ["/dev/shm/a/x", "/home/u/repo/t.txt", "ext4", "rw"]]'
+mcase False "entry inside a bind of a subdirectory" /mnt/b/sub/x /mnt/b/sub '[["/", "/", "ext4", "rw"], ["/mnt/b", "/home/u/repo/docs", "ext4", "rw"]]'
+mcase False "btrfs bind below a subvolume"         /mnt/b/sub/x /mnt/b/sub "[$ROOTFS, [\"/mnt/b\", \"/@home/u/repo/docs\", \"btrfs\", \"rw,subvol=/@home\"]]"
+mcase True  "a mount elsewhere does not matter"    /dev/shm/a/x /dev/shm/a '[["/", "/", "ext4", "rw"], ["/dev/shm", "/", "tmpfs", "rw"], ["/dev/shm/b", "/home/u/repo", "ext4", "rw"]]'
+mcase False "unreadable mount table"               /dev/shm/a/x /dev/shm/a 'null'
+# Real bind mounts in an unprivileged user and mount namespace, where available.
+if unshare -rm true 2>/dev/null; then
+  mkdir -p "$M/docs"; printf 'tracked\n' > "$M/docs/tracked.txt"
+  allowcfg "$M" "[\"$A\"]"
+  ns() { # expected label target mount-setup
+    local got; got="$(unshare -rm sh -c "$4 && printf '{\"tool_name\":\"Edit\",\"cwd\":\"%s\",\"tool_input\":{\"file_path\":\"%s\",\"old_string\":\"a\",\"new_string\":\"b\"}}' '$W' '$3' | ORCHESTRATOR_GUARD= python3 -I '$HOOK' 2>/dev/null; echo \$?")"
+    if [ "$got" = "$1" ]; then echo "ok   exit $got  [namespace] $2"; else echo "FAIL exit $got (want $1)  [namespace] $2"; fail=1; fi
+  }
+  mkdir -p "$A/mounted"
+  ns 2 "repository directory bind-mounted below the entry" "$A/mounted/tracked.txt" "mount --bind '$M/docs' '$A/mounted'"
+  ns 2 "repository directory bind-mounted onto the entry"  "$A/tracked.txt"         "mount --bind '$M/docs' '$A'"
+  ns 0 "no mounts: the same path is allowed"               "$A/mounted/new.txt"     "true"
+  rmdir "$A/mounted"
+  rm -f "$M/.claude/crew64.json"
+else
+  echo "skip namespace mount cases: unshare -rm is not available"
+fi
 [ -n "$saved_tmpdir" ] && export TMPDIR="$saved_tmpdir"
 
 printf '{"tool_name":"Write","cwd":"%s","tool_input":{}}' "$M" | ORCHESTRATOR_GUARD=off python3 -I "$HOOK" 2>/dev/null \

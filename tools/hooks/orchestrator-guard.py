@@ -112,9 +112,10 @@ def inside_repository(path: str) -> bool:
         return True
 
 
-def _mounts():
-    """(mount point, root within its filesystem, fstype) for every mount this
-    process sees, from /proc/self/mountinfo. None when it cannot be read."""
+def _mount_table():
+    """(mount point, root within its filesystem, fstype, super options) for
+    every mount this process sees, from /proc/self/mountinfo. None when it
+    cannot be read."""
     try:
         with open("/proc/self/mountinfo", encoding="utf-8") as fh:
             lines = fh.read().splitlines()
@@ -126,14 +127,23 @@ def _mounts():
         fields = head.split(" ")
         if not sep or len(fields) < 5:
             continue
-        fstype = tail.split(" ")[0] if tail else ""
+        rest = tail.split(" ") if tail else []
+        fstype = rest[0] if rest else ""
+        super_opts = rest[2] if len(rest) > 2 else ""
         decoded = []
         for raw in (fields[4], fields[3]):
             for esc, ch in (("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")):
                 raw = raw.replace(esc, ch)
             decoded.append(raw)
-        out.append((os.path.realpath(decoded[0]), decoded[1], fstype))
+        out.append((os.path.realpath(decoded[0]), decoded[1], fstype, super_opts))
     return out
+
+
+def _mounts():
+    """(mount point, root within its filesystem, fstype) for every mount this
+    process sees. None when /proc/self/mountinfo cannot be read."""
+    table = _mount_table()
+    return None if table is None else [(p, r, f) for p, r, f, _ in table]
 
 
 SCRATCH_FSTYPES = {"tmpfs", "ramfs"}
@@ -554,13 +564,41 @@ def _below(path: str, root: str) -> bool:
     return path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def _at_or_below(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def allow_mounts_ok(real_target: str, real_root: str, table) -> bool:
+    """Mount checks for a guard.allow_paths target (Codex review of PR 51, P1):
+    realpath does not see bind mounts, so (a) no mount point may sit at the
+    entry or between it and the target, and (b) the mount that holds the
+    entry must expose its filesystem from its root ("/"), or be a btrfs
+    subvolume mounted at its own subvolume (root equal to its subvol=
+    option), never a bind of a subdirectory, whose source path cannot be
+    checked for a repository. An unreadable table denies."""
+    if table is None:
+        return False
+    containing = None
+    for point, mount_root, fstype, opts in table:
+        if _at_or_below(point, real_root) and _at_or_below(real_target, point):
+            return False
+        if _at_or_below(real_root, point) and (containing is None or len(point) > len(containing[0])):
+            containing = (point, mount_root, fstype, opts)
+    if containing is None:
+        return False
+    _, mount_root, fstype, opts = containing
+    if mount_root == "/":
+        return True
+    return fstype == "btrfs" and f"subvol={mount_root}" in opts.split(",")
+
+
 def allowed_target(target, roots) -> bool:
     """True when target is a file below one of roots (guard.allow_paths, fix 22):
     absolute, in normal form, no '..' segment; the unresolved path below the
     root as written or resolved, the real path below the resolved root;
     existing components resolve strictly; an existing target has one link;
-    neither the root nor the target lies inside a repository. Any error
-    while checking denies."""
+    neither the root nor the target lies inside a repository; no mount
+    aliases (allow_mounts_ok). Any error while checking denies."""
     try:
         if not isinstance(target, str) or not os.path.isabs(target):
             return False
@@ -579,7 +617,9 @@ def allowed_target(target, roots) -> bool:
                 continue
             if exists and os.stat(real).st_nlink > 1:
                 return False
-            return not (inside_repository(target) or inside_repository(real))
+            if inside_repository(target) or inside_repository(real):
+                return False
+            return allow_mounts_ok(real, real_root, _mount_table())
         return False
     except Exception:
         return False

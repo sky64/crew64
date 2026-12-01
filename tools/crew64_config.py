@@ -381,6 +381,8 @@ def _allow_path_problem(entry):
         return "must be an absolute path or start with ~/"
     if ".." in entry.split("/"):
         return "must not contain a .. segment"
+    if "//" in entry:
+        return "must not contain an empty segment (//)"
     rest = entry[2:] if entry.startswith("~/") else entry
     if all(part in ("", ".") for part in rest.split("/")):
         return "must name a directory below / or ~, not the root or the home itself"
@@ -400,8 +402,15 @@ def allow_paths(cfg, home=None) -> list:
     for entry in entries:
         if _allow_path_problem(entry) is not None:
             continue
-        path = os.path.join(home, entry[2:]) if entry.startswith("~/") else entry
-        out.append(os.path.normpath(path))
+        if entry.startswith("~/"):
+            # Joined as text, never os.path.join: an absolute suffix must not
+            # discard the home prefix (Codex review of PR 51, P2).
+            path = os.path.normpath(home.rstrip("/") + "/" + entry[2:])
+            if not path.startswith(os.path.normpath(home).rstrip("/") + "/"):
+                continue
+        else:
+            path = os.path.normpath(entry)
+        out.append(path)
     return out
 
 

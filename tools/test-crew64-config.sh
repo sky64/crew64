@@ -336,12 +336,12 @@ d=json.load(open(sys.argv[1])); d["guard"]=json.loads(sys.argv[2]); json.dump(d,
 setguard '{"allow_paths": ["/opt/owner-approved", "~/.agents/auto-skills"]}'
 out="$(run "$M" check "$M/.claude/crew64.json")"; rc=$?
 [ "$rc" = 0 ] && [ -z "$out" ] && ok "check guard.allow_paths absolute and ~ → exit 0" || bad "check allow_paths ok: rc=$rc out=$out"
-for v in '[]' '{"allow_paths": "/x"}' '{"allow_paths": ["rel/dir"]}' '{"allow_paths": ["/a/../b"]}' '{"allow_paths": ["/"]}' '{"allow_paths": ["~"]}' '{"allow_paths": ["~other/x"]}' '{"allow_paths": [3]}'; do
+for v in '{"allow_paths": ["~//dev/shm/x"]}' '{"allow_paths": ["/opt//x"]}' '[]' '{"allow_paths": "/x"}' '{"allow_paths": ["rel/dir"]}' '{"allow_paths": ["/a/../b"]}' '{"allow_paths": ["/"]}' '{"allow_paths": ["~"]}' '{"allow_paths": ["~other/x"]}' '{"allow_paths": [3]}'; do
   setguard "$v"
   out="$(run "$M" check "$M/.claude/crew64.json")"; rc=$?
   [ "$rc" = 1 ] && case "$out" in *"guard"*) true;; *) false;; esac && ok "check guard $v → exit 1" || bad "check guard $v: rc=$rc out=$out"
 done
-setguard '{"allow_paths": ["/opt/x/", "~/.agents/auto-skills", "rel"]}'
+setguard '{"allow_paths": ["/opt/x/", "~/.agents/auto-skills", "rel", "~//dev/shm/x"]}'
 out="$(cd "$M" && HOME=/elsewhere python3 -I -c '
 import sys; sys.path.insert(0, sys.argv[1]); import crew64_config as c
 print(c.allow_paths(c.load_config(c.trusted_root(".")), home="/h/u"))' "$ROOT/tools" 2>&1)"
