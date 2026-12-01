@@ -397,14 +397,41 @@ test('liveWorkerVerdictDrivesTheRowThroughTheRealSource', async () => {
 })
 
 test('workspaceOpenShowsTheWorkspaceOfAWorktreePath', async () => {
-  const { worker, host } = await mount({
-    'workspace.list': { workspaces: [ws('w1', `${REPO}/wt`, 'b', 'b')], truncated: false },
-    'workspace.readContext': { branch: 'b', displayName: 'b', terminals: [] },
+  // Codex task 6: only a task worktree that the current view lists may be opened.
+  const WT = `${REPO}/wt`
+  const ledger = { ...LEDGER, plans: [{ plan: 'docs/plans/new.md', last_ts: '2026-11-25T02:00:00Z', tasks: [task(1, { worktree: WT, branch: 'b', last_event: 'dispatched' })] }] }
+  const results = {
+    'workspace.list': { workspaces: [ws('main', REPO, 'main', 'repo'), ws('w1', WT, 'b', 'b'), ws('w2', '/other/repo', 'main', 'other')], truncated: false },
+    'workspace.readContext': { branch: 'main', displayName: 'repo', terminals: [] },
     'workspace.open': { opened: true }
-  })
-  assert.deepEqual(await worker.request('workspace.open', { path: `${REPO}/wt` }), { opened: true })
-  assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'w1' }])
-  assert.deepEqual(await worker.request('workspace.open', { path: '/nowhere' }), { opened: false })
-  assert.equal(host.callsOf('workspace.open').length, 1)
-  assert.deepEqual(worker.refusals, [])
+  }
+  const { worker, host } = await mount(results, sourceFor(null, ledger))
+  try {
+    assert.deepEqual(await worker.request('workspace.open', { path: WT }), { opened: true })
+    assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'w1' }])
+    // Listed by Orca but not a task worktree in the current view.
+    assert.deepEqual(await worker.request('workspace.open', { path: '/other/repo' }), { opened: false })
+    assert.deepEqual(await worker.request('workspace.open', { path: REPO }), { opened: false })
+    assert.deepEqual(await worker.request('workspace.open', { path: '/nowhere' }), { opened: false })
+    assert.equal(host.callsOf('workspace.open').length, 1)
+    assert.deepEqual(worker.refusals, [])
+  } finally { await worker.deactivate() }
+})
+
+test('workspaceOpenRefusesWhenTheMapIsOffOrEmpty', async () => {
+  const WT = `${REPO}/wt`
+  const results = {
+    'workspace.list': { workspaces: [ws('main', REPO, 'main', 'repo'), ws('w1', WT, 'b', 'b')], truncated: false },
+    'workspace.readContext': { branch: 'main', displayName: 'repo', terminals: [] },
+    'workspace.open': { opened: true }
+  }
+  const off = { ...LEDGER, repo: { ...LEDGER.repo, build_map: false }, plans: [{ plan: 'p.md', last_ts: '', tasks: [task(1, { worktree: WT })] }] }
+  const empty = { ...LEDGER, plans: [] }
+  for (const ledger of [off, empty]) {
+    const { worker, host } = await mount(results, sourceFor(null, ledger))
+    try {
+      assert.deepEqual(await worker.request('workspace.open', { path: WT }), { opened: false })
+      assert.equal(host.callsOf('workspace.open').length, 0)
+    } finally { await worker.deactivate() }
+  }
 })

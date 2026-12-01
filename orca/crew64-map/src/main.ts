@@ -264,8 +264,12 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): void {
   })
   const answer = () => exclusive(() => build(!isOpen()))
   orca.panels.handle('view', answer)
-  // Panels may call neither workspace.list nor workspace.open, so the worker shows the worktree.
+  // Panels may call neither workspace.list nor workspace.open, so the worker shows the worktree:
+  // only a task worktree the current view lists, never any path a panel names (Codex, task 6).
   orca.panels.handle('workspace.open', async ({ path }) => {
+    const view = await answer()
+    const allowed = view.status === 'ok' && view.rows.some((r) => r.worktreePath !== null && r.worktreePath === path)
+    if (!allowed) return { opened: false }
     const { workspaces } = await orca.host.call('workspace.list')
     const id = workspaces.find((w) => w.path === path)?.id
     if (!id) return { opened: false }
