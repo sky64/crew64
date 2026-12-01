@@ -359,7 +359,8 @@ test('truncatedWorkspaceListNeverInfersAUniqueFocus', async () => {
   } finally { await worker.deactivate() }
 })
 
-test('shellBesideALiveWorkerRecordIsUnknownThroughTheRealSource', async () => {
+test('liveWorkerVerdictDrivesTheRowThroughTheRealSource', async () => {
+  let verdict = 'live'
   const SHIM = '/h/.config/orca/linux-orca-cli-shim/orca'
   const ledger = { ...LEDGER, plans: [{ plan: 'docs/plans/new.md', last_ts: '', tasks: [task(1, { worktree: WT, branch: 'sky64/t1', last_event: 'dispatched' })] }] }
   const exec: ExecFn = async (cmd, args) => {
@@ -368,7 +369,7 @@ test('shellBesideALiveWorkerRecordIsUnknownThroughTheRealSource', async () => {
     if (cmd === 'gh') return '[]'
     if (args[0] === 'worktree') return JSON.stringify({ result: { worktrees: [{ path: REPO, repoId: 'r', branch: 'main' }, { path: WT, repoId: 'r', branch: 'refs/heads/sky64/t1' }] } })
     if (args[0] === 'terminal') return JSON.stringify({ result: { terminals: [{ handle: 'term_shell', worktreePath: WT, connected: true, orphaned: false }] } })
-    if (args[1] === 'worker-list') return JSON.stringify({ result: { workers: [{ dispatchId: 'ctx', taskId: 'task', liveness: 'live', terminal: 'term_worker', workspace: `r::${WT}` }] } })
+    if (args[1] === 'worker-list') return JSON.stringify({ result: { workers: [{ dispatchId: 'ctx', taskId: 'task', agentTerminalHandle: 'structworker_w', projection: { workspace: { id: `r::${WT}` }, stage: { worker: 'running' }, liveness: { verdict }, attention: { requiresAction: false } } }] } })
     return JSON.stringify({ result: { messages: [] } })
   }
   const files = { '/c/tools/crew64_ledger.py': '', [SHIM]: '' }
@@ -379,7 +380,18 @@ test('shellBesideALiveWorkerRecordIsUnknownThroughTheRealSource', async () => {
     'workspace.readContext': { branch: 'sky64/t1', displayName: 'task', terminals: [] }
   }, source)
   try {
+    // A structured worker with Orca's live verdict beside a plain shell: working.
     const v = (await worker.request('view')) as MapView
-    assert.equal(v.rows[0].state, 'unknown')
+    assert.equal(v.rows[0].state, 'working')
   } finally { await worker.deactivate() }
+  verdict = 'exited'
+  const again = await mount({
+    'workspace.list': { workspaces: [{ id: 'w', kind: 'worktree', name: 'task', path: WT, branch: 'sky64/t1', hostId: 'local' }], truncated: false },
+    'workspace.readContext': { branch: 'sky64/t1', displayName: 'task', terminals: [] }
+  }, source)
+  try {
+    // The verdict is no longer live and only the shell remains: unknown, never working.
+    const v = (await again.worker.request('view')) as MapView
+    assert.equal(v.rows[0].state, 'unknown')
+  } finally { await again.worker.deactivate() }
 })

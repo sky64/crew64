@@ -90,6 +90,41 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? 
 
 type PrCache = { at: number; prs: Live['prs'] }
 
+/** Worker stages after which the agent has ended, whatever its session's liveness says. */
+const FINISHED_STAGES = new Set(['succeeded', 'failed', 'cancelled', 'canceled', 'abandoned', 'released'])
+
+export type WorkerRecord = {
+  dispatchId: string | null
+  taskId: string | null
+  /** The worker's worktree path (the part of the workspace id after `::`). */
+  path: string | null
+  /** structworker_* for a structured chat worker, term_* for a terminal agent. */
+  handle: string | null
+  /** Orca's liveness verdict is live and the worker has not finished. */
+  live: boolean
+  finished: boolean
+  /** The worker waits on the owner (an escalation or question). */
+  requiresAction: boolean
+}
+
+/** One `orchestration worker-list --full` row; concise rows (no projection) read as not live. */
+export function workerRecord(w: Record<string, unknown>): WorkerRecord {
+  const p = asRecord(w.projection)
+  const workspace = str(asRecord(p.workspace).id) ?? str(asRecord(w.resource).worktreeId)
+  const at = workspace === null ? -1 : workspace.indexOf('::')
+  const stage = str(asRecord(p.stage).worker) ?? str(w.workerState)
+  const finished = stage !== null && FINISHED_STAGES.has(stage)
+  return {
+    dispatchId: str(w.dispatchId),
+    taskId: str(w.taskId),
+    path: workspace !== null && at >= 0 ? workspace.slice(at + 2) : null,
+    handle: str(w.agentTerminalHandle) ?? str(asRecord(w.resource).terminalHandle),
+    live: str(asRecord(p.liveness).verdict) === 'live' && !finished,
+    finished,
+    requiresAction: asRecord(p.attention).requiresAction === true
+  }
+}
+
 export class LocalSource implements Source {
   private readonly noteSet = new Set<string>()
   private readonly prCache = new Map<string, PrCache>()
@@ -278,45 +313,53 @@ export class LocalSource implements Source {
     const own = all.filter((w) => (repoId !== null ? w.repoId === repoId : taskPaths.includes(String(w.path))) || w.path === repoRoot)
     const paths = new Set(own.map((w) => String(w.path)))
     live.worktrees = own.map((w) => ({ path: String(w.path), branch: String(w.branch ?? '').replace(/^refs\/heads\//, '') }))
-    // Supervised workers: the only source that tells an agent from a plain shell, and the join
-    // for escalations (their messages carry dispatch and task ids, not terminal handles).
-    const inventory = await this.orcaPaged(cli, ['orchestration', 'worker-list', '--limit', String(PAGE_SIZE)], 'workers')
+    // Supervised workers, read with --full: each record's projection carries Orca's own per-dispatch
+    // liveness verdict (observed by the execution host), its stage, its workspace and whether it needs
+    // the owner. That verdict is the agent evidence for every worker kind: a structured Claude or Codex
+    // worker has no terminal at all (its handle is structworker_*), so terminal presence cannot be the
+    // test. A plain shell in a worktree never adds liveness (decision 0010, live check 2026-12-01).
+    const inventory = await this.orcaPaged(cli, ['orchestration', 'worker-list', '--full', '--limit', String(PAGE_SIZE)], 'workers')
     if (inventory !== null && !inventory.complete) this.note('the worker inventory is incomplete: a long-running worker may be missing, so its task can show as unknown')
-    const workers = inventory?.rows ?? null
-    const liveWorkers = (workers ?? []).filter((w) => w.liveness === 'live')
-    const workerPath = (w: Record<string, unknown>): string | null => {
-      const workspace = str(w.workspace)
-      const at = workspace?.indexOf('::') ?? -1
-      return workspace !== null && at >= 0 ? workspace.slice(at + 2) : null
+    const records = inventory === null ? null : inventory.rows.map(workerRecord)
+    const workerHandles = new Set<string>()
+    for (const r of records ?? []) {
+      if (r.path === null || !paths.has(r.path) || r.finished) continue
+      if (r.handle !== null) workerHandles.add(r.handle)
+      live.terminals.push({
+        worktreePath: r.path,
+        status: !r.live ? 'gone' : r.requiresAction ? 'blocked' : 'working',
+        ids: [r.handle, r.dispatchId].filter((i): i is string => i !== null),
+        agent: r.live
+      })
     }
     const terminalList = await this.orcaLimited(cli, ['terminal', 'list'], 'terminals')
     if (terminalList === null) return
     if (!terminalList.complete) this.note('the terminal inventory is incomplete: some terminals may be missing from the map')
-    live.terminals = terminalList.rows
-      .filter((t) => paths.has(String(t.worktreePath)))
-      .map((t) => {
-        const ids = [str(t.handle), str(t.ptyId), t.tabId && t.leafId ? `${String(t.tabId)}:${String(t.leafId)}` : null, str(t.leafId)].filter((i): i is string => i !== null)
-        const connected = !(t.connected === false || t.orphaned === true)
-        // Only a connected terminal that a live worker record names, in that worker's workspace, is the worker.
-        const isWorker = connected && liveWorkers.some((w) => workerPath(w) === String(t.worktreePath) && str(w.terminal) !== null && ids.includes(String(w.terminal)))
-        return { worktreePath: String(t.worktreePath), status: connected ? ('waiting' as const) : ('gone' as const), ids, agent: isWorker }
-      })
-    if (workers === null) {
+    for (const t of terminalList.rows) {
+      if (!paths.has(String(t.worktreePath))) continue
+      const ids = [str(t.handle), str(t.ptyId), t.tabId && t.leafId ? `${String(t.tabId)}:${String(t.leafId)}` : null, str(t.leafId)].filter((i): i is string => i !== null)
+      if (ids.some((i) => workerHandles.has(i))) continue // a terminal worker is already listed above
+      const connected = !(t.connected === false || t.orphaned === true)
+      // Not a supervised worker: agent stays false unless a matching agent event says otherwise.
+      live.terminals.push({ worktreePath: String(t.worktreePath), status: connected ? 'waiting' : 'gone', ids, agent: false })
+    }
+    if (records === null) {
       this.note('escalations are not mapped: the orca worker listing is unavailable')
       return
     }
-    const inbox = await this.orcaPage(cli, ['orchestration', 'inbox', '--limit', String(PAGE_SIZE)], 'messages')
-    if (inbox === null) return
-    if (inbox.rows.length >= PAGE_SIZE) this.note(`only the newest ${PAGE_SIZE} orchestration messages were read, so an older escalation may be missing`)
     const found = new Set<string>()
-    for (const m of inbox.rows.filter((x) => x.type === 'escalation' && x.handled === false)) {
-      const payload = asRecord(m.payload)
-      const dispatch = str(payload.dispatchId)
-      const taskId = str(payload.taskId)
-      const worker = liveWorkers.find((w) => (dispatch !== null && w.dispatchId === dispatch) || (dispatch === null && taskId !== null && w.taskId === taskId))
-      const path = worker ? workerPath(worker) : null
-      if (path !== null && paths.has(path)) found.add(path)
-      else if (path === null) this.note('an escalation could not be mapped to a worktree and is not shown')
+    for (const r of records) if (r.requiresAction && !r.finished && r.path !== null && paths.has(r.path)) found.add(r.path)
+    const inbox = await this.orcaPage(cli, ['orchestration', 'inbox', '--limit', String(PAGE_SIZE)], 'messages')
+    if (inbox !== null) {
+      if (inbox.rows.length >= PAGE_SIZE) this.note(`only the newest ${PAGE_SIZE} orchestration messages were read, so an older escalation may be missing`)
+      for (const m of inbox.rows.filter((x) => x.type === 'escalation' && x.handled === false)) {
+        const payload = asRecord(m.payload)
+        const dispatch = str(payload.dispatchId)
+        const taskId = str(payload.taskId)
+        const r = records.find((w) => (dispatch !== null && w.dispatchId === dispatch) || (dispatch === null && taskId !== null && w.taskId === taskId))
+        if (r && r.path !== null && paths.has(r.path) && !r.finished) found.add(r.path)
+        else if (!r || r.path === null) this.note('an escalation could not be mapped to a worktree and is not shown')
+      }
     }
     live.needsInput = [...found]
   }

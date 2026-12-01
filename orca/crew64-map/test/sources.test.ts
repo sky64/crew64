@@ -45,6 +45,18 @@ function harness(routes: Routes, files: Record<string, string> = {}, opts: { set
 const TOOLS = '/opt/crew64/tools/crew64_ledger.py'
 const withTools = { [TOOLS]: '' }
 
+/** A worker-list row as `orchestration worker-list --full` prints it (observed 2026-12-01):
+ *  the live facts sit in `projection`. `liveness`/`stage` here are shorthand for the fixture. */
+type WorkerFixture = { dispatchId: string; taskId: string; liveness: string; terminal?: string; workspace: string; stage?: string; requiresAction?: boolean }
+const full = (w: WorkerFixture) => ({
+  dispatchId: w.dispatchId, taskId: w.taskId, agentTerminalHandle: w.terminal ?? null,
+  projection: {
+    dispatchId: w.dispatchId, workspace: { id: w.workspace },
+    stage: { worker: w.stage ?? (w.liveness === 'live' ? 'running' : 'running') },
+    liveness: { verdict: w.liveness }, attention: { requiresAction: w.requiresAction === true }
+  }
+})
+
 test('localReadsLedgerViaPython', async () => {
   const h = harness({ python3: JSON.stringify(LEDGER) }, withTools, { settings: { crew64Root: '/opt/crew64' } })
   assert.deepEqual(await h.source.ledger(REPO), LEDGER)
@@ -115,8 +127,8 @@ const cli = (extra: Routes = {}): Routes => ({
   }),
   [`${SHIM} orchestration worker-list`]: JSON.stringify({
     result: { workers: [
-      { dispatchId: 'ctx_1', taskId: 'task_1', liveness: 'live', terminal: 'term_1', workspace: "r::a b'c" },
-      { dispatchId: 'ctx_old', taskId: 'task_0', liveness: 'exited', workspace: `r::${REPO}` }
+      full({ dispatchId: 'ctx_1', taskId: 'task_1', liveness: 'live', terminal: 'term_1', workspace: "r::a b'c" }),
+      full({ dispatchId: 'ctx_old', taskId: 'task_0', liveness: 'exited', workspace: `r::${REPO}`, stage: 'succeeded' })
     ] }
   }),
   [`${SHIM} orchestration inbox`]: JSON.stringify({
@@ -136,7 +148,7 @@ test('pathsWithSpacesAndQuotes', async () => {
   assert.deepEqual(live.worktrees.map((w) => w.path), [REPO, "a b'c"])
   assert.deepEqual(live.worktrees[1].branch, 'sky64/t1')
   assert.deepEqual(live.terminals, [
-    { worktreePath: "a b'c", status: 'waiting', ids: ['term_1', 'pty1', 'tab1:leaf1', 'leaf1'], agent: true },
+    { worktreePath: "a b'c", status: 'working', ids: ['term_1', 'ctx_1'], agent: true },
     { worktreePath: REPO, status: 'gone', ids: ['term_3'], agent: false },
     { worktreePath: "a b'c", status: 'waiting', ids: ['term_4', 'tab1:leaf2', 'leaf2'], agent: false }
   ])
@@ -337,7 +349,7 @@ test('newestPlanSkipsSymlinksAndReadsNextRealFile', async () => {
 // --- correction cycle 3 -------------------------------------------------------------------
 
 const WT = '/wt'
-const wl = (extra: Record<string, unknown> = {}) => ({ dispatchId: 'ctx_w', taskId: 'task_w', liveness: 'live', terminal: 'term_worker', workspace: `r::${WT}`, ...extra })
+const wl = (extra: Partial<WorkerFixture> = {}) => full({ dispatchId: 'ctx_w', taskId: 'task_w', liveness: 'live', terminal: 'structworker_w', workspace: `r::${WT}`, ...extra })
 const orcaRoutes = (workers: unknown, terminals: unknown[], extra: Routes = {}): Routes => ({
   [`${SHIM} worktree list`]: JSON.stringify({ result: { worktrees: [{ id: `r::${REPO}`, path: REPO, repoId: 'r', branch: 'main' }, { id: `r::${WT}`, path: WT, repoId: 'r', branch: 'sky64/t1' }] } }),
   [`${SHIM} terminal list`]: JSON.stringify({ result: { terminals } }),
@@ -348,31 +360,48 @@ const orcaRoutes = (workers: unknown, terminals: unknown[], extra: Routes = {}):
 })
 const term = (handle: string, extra: Record<string, unknown> = {}) => ({ handle, worktreePath: WT, connected: true, orphaned: false, ...extra })
 
-test('workerLivenessNeedsItsOwnListedTerminalNotAShellInTheWorktree', async () => {
-  // The worker's terminal is no longer listed; only a shell is.
+test('workerLivenessComesFromOrcasVerdictNotFromAShellInTheWorktree', async () => {
+  // A structured worker (structworker_*) has no terminal; Orca's live verdict is the evidence.
   const a = harness(orcaRoutes([wl()], [term('term_shell')]), { [SHIM]: '' })
-  const live = await a.source.live(REPO, [WT])
-  assert.deepEqual(live.terminals.map((t) => [t.ids?.[0], t.agent]), [['term_shell', false]])
-  // The worker's terminal is listed but gone; the connected shell is still not the worker.
-  const b = harness(orcaRoutes([wl()], [term('term_worker', { connected: false }), term('term_shell')]), { [SHIM]: '' })
-  assert.deepEqual((await b.source.live(REPO, [WT])).terminals.map((t) => [t.ids?.[0], t.status, t.agent]), [['term_worker', 'gone', false], ['term_shell', 'waiting', false]])
-  // Its own connected terminal in its own workspace is the worker.
-  const c = harness(orcaRoutes([wl()], [term('term_worker'), term('term_shell')]), { [SHIM]: '' })
-  assert.deepEqual((await c.source.live(REPO, [WT])).terminals.map((t) => [t.ids?.[0], t.agent]), [['term_worker', true], ['term_shell', false]])
-  // The same handle in another workspace does not count.
-  const d = harness(orcaRoutes([wl({ workspace: 'r::/elsewhere' })], [term('term_worker')]), { [SHIM]: '' })
-  assert.deepEqual((await d.source.live(REPO, [WT])).terminals.map((t) => t.agent), [false])
+  assert.deepEqual((await a.source.live(REPO, [WT])).terminals.map((t) => [t.ids?.[0], t.status, t.agent]), [['structworker_w', 'working', true], ['term_shell', 'waiting', false]])
+  // The verdict is no longer live while the worker has not finished: gone, never working.
+  const b = harness(orcaRoutes([wl({ liveness: 'exited' })], [term('term_shell')]), { [SHIM]: '' })
+  assert.deepEqual((await b.source.live(REPO, [WT])).terminals.map((t) => [t.ids?.[0], t.status, t.agent]), [['structworker_w', 'gone', false], ['term_shell', 'waiting', false]])
+  // A finished worker whose session is still open is no agent: only the shell remains.
+  const c = harness(orcaRoutes([wl({ stage: 'succeeded' })], [term('term_shell')]), { [SHIM]: '' })
+  assert.deepEqual((await c.source.live(REPO, [WT])).terminals.map((t) => [t.ids?.[0], t.agent]), [['term_shell', false]])
+  // A live worker in another workspace does not count here.
+  const d = harness(orcaRoutes([wl({ workspace: 'r::/elsewhere' })], [term('term_shell')]), { [SHIM]: '' })
+  assert.deepEqual((await d.source.live(REPO, [WT])).terminals.map((t) => [t.ids?.[0], t.agent]), [['term_shell', false]])
+  // A terminal worker (dsh) appears once, from worker-list, not again from the terminal list.
+  const e = harness(orcaRoutes([wl({ terminal: 'term_worker' })], [term('term_worker'), term('term_shell')]), { [SHIM]: '' })
+  assert.deepEqual((await e.source.live(REPO, [WT])).terminals.map((t) => [t.ids?.[0], t.agent]), [['term_worker', true], ['term_shell', false]])
+  // A worker waiting on the owner is blocked and needs input.
+  const f = harness(orcaRoutes([wl({ requiresAction: true })], []), { [SHIM]: '' })
+  const lf = await f.source.live(REPO, [WT])
+  assert.deepEqual(lf.terminals.map((t) => t.status), ['blocked'])
+  assert.deepEqual(lf.needsInput, [WT])
+  // A concise row (no projection) is never taken as live.
+  const g = harness(orcaRoutes([{ dispatchId: 'ctx_c', workerState: 'running', agentTerminalHandle: 'structworker_c' }], []), { [SHIM]: '' })
+  assert.deepEqual((await g.source.live(REPO, [WT])).terminals, [])
+})
+
+test('workerListIsReadWithFull', async () => {
+  const h = harness(orcaRoutes([wl()], []), { [SHIM]: '' })
+  await h.source.live(REPO, [WT])
+  assert.ok(h.calls.filter((c) => c.args.includes('worker-list')).every((c) => c.args.includes('--full')))
 })
 
 const page = (workers: unknown[], next?: string) => JSON.stringify({ result: { workers, ...(next ? { nextCursor: next } : {}) } })
 
 test('twoPageWorkerInventoryFindsTheLiveWorkerOnPageTwo', async () => {
-  const old = Array.from({ length: 100 }, (_, i) => ({ dispatchId: `ctx_${i}`, taskId: `task_${i}`, liveness: 'exited', terminal: `t${i}`, workspace: 'r::/old' }))
+  const old = Array.from({ length: 100 }, (_, i) => full({ dispatchId: `ctx_${i}`, taskId: `task_${i}`, liveness: 'exited', terminal: `t${i}`, workspace: 'r::/old', stage: 'succeeded' }))
   const h = harness(orcaRoutes((line: string) => (line.includes('--cursor C1') ? page([wl()]) : page(old, 'C1')), [term('term_worker')], {
     [`${SHIM} orchestration inbox`]: JSON.stringify({ result: { messages: [{ type: 'escalation', handled: false, from: 'x', payload: { dispatchId: 'ctx_w' } }] } })
   }), { [SHIM]: '' })
   const live = await h.source.live(REPO, [WT])
-  assert.deepEqual(live.terminals.map((t) => t.agent), [true])
+  // The live worker from page two, then the plain shell term_worker (not a worker handle here).
+  assert.deepEqual(live.terminals.map((t) => t.agent), [true, false])
   assert.deepEqual(live.needsInput, [WT])
   assert.equal(h.calls.filter((c) => c.args.includes('worker-list')).length, 2)
   assert.ok(!h.source.notes().some((n) => /incomplete/i.test(n)))
