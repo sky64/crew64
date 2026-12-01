@@ -159,7 +159,7 @@ need skills/orchestrator/SKILL.md "Runtime:"
 need skills/orchestrator/SKILL.md "outside that floor are out of scope"
 need docs/05-delegation.md "Runtime:"
 need AGENTS.md "Python 3.13+"
-need .claude-plugin/plugin.json '"version": "0.9.1"'
+need .claude-plugin/plugin.json '"version": "0.10.0"'
 # Field fixes 2026-11-18: briefs travel by --spec-file from the scratchpad.
 need skills/orchestrator/SKILL.md "--spec-file"
 need skills/orchestrator/SKILL.md "the guard allows Write and Edit there"
@@ -263,6 +263,9 @@ forbid docs/05-delegation.md "Otherwise it delegates at every tier."
 need skills/orchestrator/SKILL.md "git status --porcelain --untracked-files=all"
 need docs/05-delegation.md "git status --porcelain --untracked-files=all"
 need skills/orchestrator/SKILL.md "its plan row's rung"
+need skills/orchestrator/SKILL.md 'crew64_ledger.py" record'
+need skills/orchestrator/SKILL.md "## Build map log"
+need docs/05-delegation.md "crew64_ledger.py record"
 forbid skills/orchestrator/SKILL.md "Record the rung the tier gives"
 need AGENTS.md "a docs-only native diff skips the review"
 need docs/05-delegation.md "none for a docs-only native diff"
