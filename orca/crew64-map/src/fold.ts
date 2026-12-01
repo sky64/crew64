@@ -19,7 +19,7 @@ export function slugOf(title: string): string {
 
 function emptyTask(n: number, title: string): LedgerTask {
   return {
-    task: n, title, tier: null, rung: null, mode: null, model: null, model_source: null, worktree: null, branch: null,
+    task: n, title, tier: null, rung: null, mode: null, model: null, model_source: null, launch: null, worktree: null, branch: null,
     dispatch: null, reviews: 0, escalations: 0, tokens_in: null, tokens_out: null, pr: null,
     pr_url: null, merged: false, abandoned: false, last_event: 'planned', last_ts: ''
   }
@@ -66,8 +66,9 @@ function decideIdle(t: LedgerTask, path: string | null, terminal: string, live: 
   if (!exists) return { state: 'unknown', inferred: false }
   if (terminal === 'alive') return { state: 'working', inferred: false }
   // A native task runs in the orchestrator's own session: no Orca worker is ever listed for it.
-  // An escalation hands it to a worker, whose `dispatched` event sets the dispatch id.
-  if (t.mode === 'native' && t.dispatch === null) return { state: 'working', inferred: true, note: 'native: the orchestrator works here' }
+  // Only the logged launch kind proves that; an escalation's `dispatched` event replaces it.
+  if (t.launch === 'native_started') return { state: 'working', inferred: true, note: 'native: the orchestrator works here' }
+  if (t.dispatch === null) return { state: 'unknown', inferred: false }
   const finished = live.finishedWorkers?.find((w) => w.dispatchId === t.dispatch && w.path === path)
   if (finished?.outcome === 'succeeded') return { state: 'working', inferred: true, note: 'worker finished, orchestrator to commit' }
   if (finished?.outcome === 'failed') return { state: 'blocked', inferred: false, note: 'worker failed' }
@@ -162,6 +163,7 @@ function normalizeTask(raw: unknown): LedgerTask | null {
     task: raw.task as number, title: str(raw.title), tier: str(raw.tier), rung: num(raw.rung), mode: str(raw.mode),
     model: str(raw.model),
     model_source: raw.model_source === 'launch' || raw.model_source === 'planned' ? raw.model_source : null,
+    launch: raw.launch === 'dispatched' || raw.launch === 'native_started' ? raw.launch : null,
     worktree: str(raw.worktree), branch: str(raw.branch), dispatch: str(raw.dispatch),
     reviews: count(raw.reviews), escalations: count(raw.escalations), tokens_in: num(raw.tokens_in),
     tokens_out: num(raw.tokens_out), pr: num(raw.pr), pr_url: str(raw.pr_url), merged: raw.merged === true,

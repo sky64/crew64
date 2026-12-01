@@ -81,6 +81,8 @@ export type LedgerTask = {
   model: string | null
   /** 'launch' when a dispatched/native_started event named the model; only then is it a fact. */
   model_source: 'planned' | 'launch' | null
+  /** The event that started the current attempt; null when none is logged (or an older ledger). */
+  launch: 'dispatched' | 'native_started' | null
   worktree: string | null
   branch: string | null
   dispatch: string | null

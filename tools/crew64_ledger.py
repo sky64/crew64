@@ -209,7 +209,7 @@ def record(cwd: str, plan: str, task: int, event: str, fields: dict) -> bool:
 
 def _new_task(n: int) -> dict:
     return {
-        "task": n, "title": None, "tier": None, "rung": None, "mode": None, "model": None, "model_source": None, "model_id": None,
+        "task": n, "title": None, "tier": None, "rung": None, "mode": None, "model": None, "model_source": None, "model_id": None, "launch": None,
         "worktree": None, "branch": None, "dispatch": None, "reviews": 0, "escalations": 0,
         "tokens_in": None, "tokens_out": None, "tokens_cache_read": None, "pr": None, "pr_url": None,
         "merged": False, "abandoned": False, "last_event": None, "last_ts": None,
@@ -218,6 +218,12 @@ def _new_task(n: int) -> dict:
 
 def _apply(task: dict, ev: dict) -> None:
     kind = ev["event"]
+    if kind in ("dispatched", "native_started"):
+        # Which kind of launch started the current attempt: the panel tells a native task from a
+        # delegated one by this, never by a missing dispatch id. A new launch names its own
+        # model: an earlier launch's confirmed id no longer applies, with or without a model field.
+        task["launch"] = kind
+        task["model_id"] = None
     for key in SETS.get(kind, ()):
         if key in ev and key in task:
             task[key] = ev[key]
@@ -228,8 +234,6 @@ def _apply(task: dict, ev: dict) -> None:
             task["model_source"] = "planned"
         elif kind in ("dispatched", "native_started"):
             task["model_source"] = "launch"
-            # A new launch names its own model: an earlier launch's confirmed id no longer applies.
-            task["model_id"] = ev.get("model_id")
     if kind == "review":
         task["reviews"] += 1
     elif kind == "escalated":

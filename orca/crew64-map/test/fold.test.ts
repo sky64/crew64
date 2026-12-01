@@ -6,7 +6,7 @@ const WT = '/w/crew64-map-t4'
 
 function task(over: Partial<LedgerTask> = {}): LedgerTask {
   return {
-    task: 1, title: 'Add the parser', tier: 'normal', rung: 1, mode: 'delegated', model: 'claude-sonnet-5-5', model_source: 'launch',
+    task: 1, title: 'Add the parser', tier: 'normal', rung: 1, mode: 'delegated', model: 'claude-sonnet-5-5', model_source: 'launch', launch: 'dispatched',
     worktree: WT, branch: 'sky64/add-the-parser', dispatch: 'ctx_1', reviews: 0, escalations: 0,
     tokens_in: null, tokens_out: null, pr: null, pr_url: null, merged: false, abandoned: false,
     last_event: 'dispatched', last_ts: '2026-11-25T10:00:00+00:00', ...over
@@ -71,17 +71,20 @@ test('noTerminalForDispatchedTaskIsUnknown', () => {
 
 // Live check 2026-12-01: a native task runs in this session, so its worktree has no Orca worker.
 test('nativeTaskWithWorktreeIsWorkingInferred', () => {
-  const native = task({ mode: 'native', dispatch: null, last_event: 'native_started' })
+  const native = task({ mode: 'native', launch: 'native_started', dispatch: null, last_event: 'native_started' })
   const row = first(ledger([native]), live())
   assert.equal(row.state, 'working')
   assert.equal(row.stateInferred, true)
   assert.match(row.stateNote ?? '', /native/)
-  const later = task({ mode: 'native', dispatch: null, last_event: 'committed' })
+  const later = task({ mode: 'native', launch: 'native_started', dispatch: null, last_event: 'committed' })
   assert.equal(first(ledger([later]), live()).state, 'working')
   assert.equal(first(ledger([native]), live({ worktrees: [] })).state, 'unknown')
-  // Without the plan's mode, a missing dispatch id proves nothing.
+  // Only the launch kind proves native work; a missing dispatch id proves nothing (Codex, PR 50).
   assert.equal(first(ledger([task({ mode: null, dispatch: null })]), live()).state, 'unknown')
-  assert.equal(first(ledger([task({ mode: 'native', dispatch: 'ctx_esc' })]), live()).state, 'unknown')
+  const escalated = task({ mode: 'native', launch: 'dispatched', dispatch: null, last_event: 'dispatched' })
+  assert.equal(first(ledger([escalated]), live()).state, 'unknown')
+  const unrecorded = task({ mode: 'native', launch: null, dispatch: null, last_event: 'native_started' })
+  assert.equal(first(ledger([unrecorded]), live()).state, 'unknown')
 })
 
 // Live check 2026-12-01: the worker handed back; the orchestrator commits and opens the PR.
@@ -95,6 +98,9 @@ test('finishedWorkerSucceededIsWorkingUntilThePr', () => {
   assert.equal(first(ledger([task({ pr: 8, pr_url: 'u' })]), { ...done, prs }).state, 'review')
   const other = live({ finishedWorkers: [{ dispatchId: 'ctx_other', path: WT, outcome: 'succeeded' }] })
   assert.equal(first(ledger([task()]), other).state, 'unknown')
+  // A task without a dispatch id never joins a finished worker without one.
+  const anonymous = live({ finishedWorkers: [{ dispatchId: null, path: WT, outcome: 'failed' }] })
+  assert.equal(first(ledger([task({ dispatch: null })]), anonymous).state, 'unknown')
 })
 
 test('finishedWorkerFailedIsBlocked', () => {

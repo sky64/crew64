@@ -75,6 +75,13 @@ L "$R" record --plan "$P" --task 2 --event committed --field tokens_cache_read=l
 L "$R" record --plan "$P" --task 2 --event dispatched --field worktree=/w/two --field dispatch=ctx_3 --field model=claude-sonnet-5-5 >/dev/null
 got="$(L "$R" show --json | J "($t2['model'],$t2['model_id'])")"
 [ "$got" = "('claude-sonnet-5-5', None)" ] && ok "relaunch_clears_model_id" || bad "relaunch_clears_model_id: $got"
+L "$R" record --plan "$P" --task 2 --event dispatched --field dispatch=ctx_4 --field model_id=deepseek-flash >/dev/null
+L "$R" record --plan "$P" --task 2 --event native_started --field worktree=/w/two >/dev/null
+got="$(L "$R" show --json | J "($t2['model_id'],$t2['launch'])")"
+[ "$got" = "(None, 'native_started')" ] && ok "launch_without_model_clears_model_id_and_records_kind" || bad "launch_without_model_clears_model_id_and_records_kind: $got"
+L "$R" record --plan "$P" --task 2 --event dispatched --field worktree=/w/two >/dev/null
+got="$(L "$R" show --json | J "$t2['launch']")"
+[ "$got" = "dispatched" ] && ok "launch_kind_follows_the_last_launch" || bad "launch_kind_follows_the_last_launch: $got"
 
 # repo_json_written
 rj="$(L "$R" path)/repo.json"
