@@ -26,50 +26,46 @@ except ImportError:
     _pyzstd = None
 
 KINDS = ("input", "cache_read", "cache_creation", "output")
-ROLES = ("orchestrator", "worker", "other")
+ROLES = ("orchestrator", "worker", "unknown", "other")
 AGENTS = ("claude", "codex", "dsh")
+LAUNCH, UNCLEAR = "launch", "unclear"  # launch_status results; None is "no launch"
 ORCA_PROGRAMS = frozenset({"orca", "orca-ide", "orca-dev"})
 # A program word that is one shell variable and nothing else: $NAME, ${NAME}, ${NAME:-default},
-# ${NAME:=default}; any other operator (${NAME:+x}, ${NAME%x} ...) gives another value.
-PROGRAM_VARIABLE = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-=][^}]*)?\})\Z")
+# ${NAME:=default} (also without the colon); group 3 is the default.
+PROGRAM_VARIABLE = re.compile(
+    r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-=]([^}]*))?\})\Z")
 ORCA_VARIABLE_PART = "orca"  # e.g. ORCA_CLI_COMMAND, the variable this repository's scripts use
 LAUNCH_WORDS = ["orchestration", "worker-start"]
-LAUNCH_HINT = "worker"  # cheap pre-check; every launch command contains it
+LAUNCH_HINT = "worker-start"  # every launch names it; a script without it is never read
 HELP_FLAG = "--help"
 BLANKS = " \t\r"
 NEWLINE = "\n"
-WORD_END = BLANKS + "\n;&|()<>"
-CONTROL_CHARS = ";&|()"
-OPERATORS = (";;&", ";;", ";&", "&&", "||", "|&", ";", "&", "|", "(", ")")  # longest first
-SEPARATORS = frozenset({";", "&", NEWLINE})
-CASE_ENDS = (";;", ";&", ";;&")
-REDIRECTS = ("<<<", "<<-", "<<", "&>>", "&>", ">>", "<&", ">&", "<>", ">|", "<", ">")  # longest first
-HEREDOC_STRIP_TABS = "<<-"
-HERE_STRING = "<<<"
-HEREDOC_OPERATORS = frozenset({"<<", HEREDOC_STRIP_TABS})
-GROUP_CLOSE = {"(": ")", "{": "}"}
-DOUBLE_QUOTE_ESCAPE = re.compile(r'\\([$`"\\\n])')
-ANSI_ESCAPE = re.compile(r"\\(.)", re.DOTALL)
-TIME_POSIX_FLAG = "-p"
-# Reserved words that open a compound command at command start, and the parser method for each.
-COMPOUND_COMMANDS = {"{": "brace_group", "if": "if_command", "while": "loop_command",
-                     "until": "loop_command", "for": "for_command", "select": "select_command",
-                     "case": "case_command", "[[": "conditional", "function": "function_keyword",
-                     "coproc": "coproc_command"}
-BODY_COMMANDS = frozenset(COMPOUND_COMMANDS) - {"function", "coproc"}
-CLOSING_WORDS = frozenset({"}", "then", "else", "elif", "fi", "do", "done", "esac", "in"})
-# NAME=, NAME+= or NAME[subscript]=; groups: name, subscript, plus.
-ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^]]*\])?(\+?)=")
-ARRAY_PREFIX = re.compile(ASSIGNMENT.pattern + r"\Z")  # followed by an unquoted ( : an array value
-DECLARED_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[|\+?=|\Z)")
-ARRAY_EXPANSION = re.compile(r'(")?\$\{([A-Za-z_][A-Za-z0-9_]*)\[([@*])\]\}(?(1)")\Z')
-DECLARATIONS = frozenset({"declare", "typeset", "local", "export", "readonly"})
-LOCAL_DECLARATIONS = frozenset({"declare", "typeset", "local"})  # local inside a function, unless -g
-GLOBAL_FLAG = re.compile(r"-[A-Za-z]*g[A-Za-z]*\Z")
-STATE_RESETS = frozenset({"eval", "source", ".", "trap"})  # may change any variable or function
+OPERATOR_CHARS = ";&|<>()"
+WORD_END = BLANKS + NEWLINE + OPERATOR_CHARS
+SEPARATORS = frozenset({";", "&", "&&", "||", "|", "|&"})
+REDIRECTS = frozenset({">", ">>", "<", ">&", "<&", "&>", "&>>", ">|", "<>"})
+DOUBLE_QUOTE_ESCAPES = '$`"\\'
+# Text that starts syntax the reader does not follow: command and process substitution,
+# here-documents and here-strings, ANSI-C and locale quotes.
+UNREADABLE_TEXT = ("`", "$(", "<(", ">(", "<<", "$'", '$"')
+# Words that open or close shell structure (a launch inside it may or may not run).
+STRUCTURE_WORDS = frozenset({"if", "then", "else", "elif", "fi", "for", "while", "until", "do",
+                             "done", "case", "esac", "select", "function", "coproc", "{", "}",
+                             "[[", "]]", "!", "time"})
+# Commands that can change what a later word runs (functions, aliases, other files, the PATH hash).
+STATE_COMMANDS = frozenset({"eval", "source", ".", "alias", "unalias", "trap", "exec", "hash",
+                            "enable", "builtin", "command"})
+# Programs that run another program given as an argument.
+WRAPPERS = frozenset({"env", "sudo", "doas", "timeout", "nohup", "xargs", "nice", "ionice",
+                      "setsid", "stdbuf", "watch", "parallel", "ssh", "bash", "sh", "zsh",
+                      "dash", "ksh"})
+# Builtins that can set a variable by a name given in a word (also indirectly, as with declare -n).
+BINDING_COMMANDS = frozenset({"declare", "typeset", "local", "export", "readonly", "read",
+                              "mapfile", "readarray", "unset", "getopts", "printf", "let"})
+BINDING_MARK = object()  # stands for one of those commands in the list of other words
+# NAME=, NAME+= or NAME[subscript]= at the start of a word; group 1 is the name.
+ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?\+?=")
 NOEXEC_FLAG = re.compile(r"-[A-Za-z]*n[A-Za-z]*\Z")
-IFS_NAME = "IFS"
-MAX_FUNCTION_CALLS = 1000  # per script; a call beyond it is not followed
 SHELLS = frozenset({"bash", "sh", "zsh"})
 SHELL_SCRIPT_FLAGS = frozenset({"-c", "-lc"})
 ORCA_LINE = "You are working inside Orca"
@@ -88,77 +84,60 @@ EPILOG = """\
 Roles (first rule that holds): worker = a user turn is an Orca dispatch
 prompt (it opens with "You are working inside Orca" and says "You are a
 dispatched worker" within the first lines; a prompt that only quotes the
-phrase later in other text does not count); orchestrator = the session
-executed an Orca launch (rule below); other. The dispatch prompt comes first
-because it is structural evidence, while the launch test reads shell text, so
-no reading error of the launch test can move a dispatched worker's tokens into
-the orchestrator share; a dispatched worker that starts workers of its own is a
-worker. A subagent file takes the role and task of its parent session.
-task = last path component of the session cwd.
+phrase later in other text does not count); orchestrator = the session ran a
+plain Orca launch (rule below); unknown = a shell call named the launch in a
+script the reader does not follow, so whether it ran is unclear; other. The
+dispatch prompt comes first because it is structural evidence, while the
+launch test reads shell text, so no reading error of the launch test can move a
+dispatched worker's tokens into the orchestrator share; a dispatched worker
+that starts workers of its own is a worker. A subagent file takes the role and
+task of its parent session. task = last path component of the session cwd.
 
 Launch rule: only shell tool calls are read (Claude: tool_use "Bash",
 input.command; Codex: event_msg item_completed with item type
 "CommandExecution", command [bash, -lc, script]; dsh: tool/call "bash",
-arguments.command). The script is parsed by a small reader of the Bash
-grammar, not run. Words: single quotes, double quotes (a backslash escapes),
-$'...' and backslash escapes are honoured; backslash-newline joins lines;
-adjacent quoted and plain parts are one word; "#" at the start of a word
-outside quotes is a comment to the end of the line ("a#b" is one word).
-Outside quotes only, ; & && | || |& ( ) ;; ;& ;;& and newline are operators;
-a quoted ";" is an argument. A redirection (< > >> <& >& <> >| &> &>> with an
-optional fd number) is not a word and its target is never the program. A
-here-document (<< or <<-) skips the lines after its line up to the delimiter
-line, or to the end of the script when it is missing; <<< takes one word.
-Structure: pipelines, lists, { } and ( ) groups, if, while, until, for (also
-for ((...)) and a { } body), select, case (patterns are not commands), [[ ]]
-and (( )) (their words are never commands), function definitions and
-coproc are parsed; reserved words count only at the start of a command.
-The commands are then read in source order:
-  - A simple command is a launch when, after any NAME=value, NAME+=value or
-    NAME[i]=value words, its program is orca, orca-ide or orca-dev by
-    basename, or is one shell variable whose name contains "orca" in any case
-    ($ORCA_CLI_COMMAND, ${ORCA_CLI_COMMAND:-orca}; a default with :- or := only),
-    unquoted or in double quotes, its next words are "orchestration
-    worker-start", and no word is --help. The variable's value is not known
-    unless the script assigned it a literal value earlier, which is then the
-    program. A single-quoted '$ORCA_CLI_COMMAND', a variable with any other
-    name, or a variable that is only part of the program word is not a launch.
-  - Arrays: an unquoted ( right after NAME=, NAME+= or NAME[...]= opens an
-    array value; up to its matching ) it is one assignment word (quote,
-    comment and newline aware), never commands, also after declare, typeset,
-    local, export and readonly. Its elements are remembered by name, with +=
-    appending, the last assignment before a command counting, a local array of
-    a function ending with the call, and a prefix assignment or one in a
-    subshell, pipeline or background job not persisting. A command whose
-    program word is "${NAME[@]}", ${NAME[@]} or ${NAME[*]} is read as the
-    remembered elements followed by its other words (unquoted expansion splits
-    elements at blanks); "${NAME[*]}" is one word, the elements joined by a
-    blank, as in bash. An array is forgotten (its expansion is then no launch)
-    when the script names it in any other way than reading it whole, for
-    example cmd[0]=x, cmd=x, unset, read -a, (( )), or after eval, source, .,
-    trap or a program word that is itself an unknown expansion; elements
-    written as [i]=value are not followed.
-  - Functions: NAME() body and function NAME [()] body define a function; the
-    body does not run at its definition. A later simple command whose program
-    word is that name (quoted or not) runs the body, read by the same rules,
-    following one function calling another, with recursion and more than
-    1000 calls per script not followed. A function shadows the Orca CLI of the
-    same name. unset and redefinition apply; a function defined in a subshell
-    or pipeline does not persist.
-  - set -n or set -o noexec, and shopt -s expand_aliases, end the reading:
-    nothing after them counts.
-Text in other tools' arguments or in a quoted argument of another program is
-not a launch. A script with an unterminated quote, $(, ${, <(, backtick,
-array value or compound command, or another syntax error, cannot be read and
-has no launch.
-Limits: the launch test is static. It does not evaluate control flow (a launch
-in a branch not taken, in a loop that never runs, or after exit still counts),
-nor PATH or hash changes. It does not follow command substitution ($(...) and
-backticks), process substitution, here-document bodies, eval, source, trap, a
-nested shell (bash -c '...'), a scalar variable or "$@" that holds the whole
-command, or wrapper programs (env, sudo, timeout, xargs, exec, command,
-coproc, nohup); their quotes, comments and here-documents are tracked only to
-find their end. Each of those is a missed launch, never an invented one.
+arguments.command), and only when the script contains "worker-start". The
+reader does not run anything and does not follow shell structure: it reads
+plain simple commands only, and anything else makes the call unclear instead
+of guessing.
+  Words: single quotes, double quotes (a backslash escapes $ ` " and backslash) and
+  backslash escapes are honoured; backslash-newline joins lines; adjacent
+  quoted and plain parts are one word; "#" at the start of a word is a comment
+  to the end of the line ("a#b" is one word). Commands are separated by
+  ; & && | |& and newline; a redirection (> >> < >& <& &> &>> >| <> with an
+  optional fd number) and its target are dropped.
+  Launch: after any NAME=value words, the program is orca, orca-ide or
+  orca-dev by basename (written without $), or one shell variable whose name
+  contains "orca" in any case ($ORCA_CLI_COMMAND, "${ORCA_CLI_COMMAND}", or
+  ${ORCA_CLI_COMMAND:-orca} with an empty default or an Orca program, by
+  basename and without $, as the default), unquoted or in double quotes; its next words are "orchestration
+  worker-start"; and no word is --help.
+  Unclear (role unknown): the script has an unterminated quote; command or
+  process substitution ($( and backticks, <( >( ), a here-document or
+  here-string (<<), an ANSI-C or locale quote ($' $"); a ( or ) (subshells,
+  function definitions, arrays, arithmetic); another operator such as ;; ;&;
+  a command that starts with a structure word (if then else elif fi for while
+  until do done case esac select function coproc { } [[ ]] ! time); a command
+  that changes what later words run (eval source . alias unalias trap exec hash
+  enable builtin command, set -n or -o noexec, shopt expand_aliases); a
+  wrapper program (env sudo doas timeout nohup xargs nice ionice setsid stdbuf
+  watch parallel ssh, or a shell bash sh zsh dash ksh) whose words contain
+  "worker-start"; or, when the launch runs a variable, the variable's name in
+  any other word of the script, or any of declare typeset local export
+  readonly read mapfile readarray unset getopts printf let, since the script
+  may set the variable itself (also by a prefix assignment or a nameref).
+  Not a launch: the launch words as arguments of another program (echo, rg,
+  git commit -m ...), in a comment, after a single-quoted '$ORCA', a variable
+  with another name, a variable that is only part of the program word, or a
+  call to another tool.
+Limits: the launch test is static. A plain launch counts even when an earlier
+command fails or exits first, and PATH is not resolved (./orca counts). A
+script is read only when its text contains "worker-start" as written, so a
+launch that spells it with quotes or a backslash inside the word is missed. A
+variable's value comes from outside the script and is not checked. A launch
+written in any form listed under Unclear is never counted as orchestrator
+work; it moves the session to unknown unless the session has a plain launch or
+a dispatch prompt.
 
 Date range (UTC days, both ends inclusive):
   Claude and dsh are filtered per call, by the call's own timestamp.
@@ -258,807 +237,182 @@ def text_parts(content):
             yield block["text"]
 
 
-# ---- shell word scanner ---------------------------------------------------
-# Reads a shell script far enough to find its simple commands; it does not run or
-# expand anything. Every rule is stated in --help under "Launch rule".
+# ---- launch reader ----------------------------------------------------------
+# Reads a shell tool call far enough to tell a plain Orca launch from a mention. It
+# does not run or expand anything, and it does not try to follow shell structure:
+# anything beyond plain simple commands makes a script that names the launch
+# "unclear". Every rule is stated in --help under "Launch rule".
 
-Word = collections.namedtuple("Word", "text raw quoted array", defaults=(None,))  # text: quotes removed; raw: as written
-ArrayValue = collections.namedtuple("ArrayValue", "name indexed append elements")  # elements: Words
-
-
-def close_single(s, i):
-    """Index after the ' that closes a single-quoted string whose body starts at i."""
-    end = s.find("'", i)
-    if end < 0:
-        raise ValueError("unterminated single quote")
-    return end + 1
+Word = collections.namedtuple("Word", "text raw")  # text: quotes removed; raw: as written
 
 
-def close_escaped(s, i, quote):
-    """Index after the quote that closes a $'...' string or a backtick span; backslash escapes."""
-    while i < len(s):
-        if s[i] == "\\":
-            i += 2
-        elif s[i] == quote:
-            return i + 1
-        else:
-            i += 1
-    raise ValueError("unterminated " + quote)
+class Unreadable(Exception):
+    """The script uses syntax the launch reader does not follow."""
 
 
-def close_double(s, i):
-    """Index after the " that closes a double-quoted string whose body starts at i."""
-    while i < len(s):
-        if s[i] == "\\":
-            i += 2
-        elif s[i] == '"':
-            return i + 1
-        else:
-            i = skip_expansion(s, i)
-    raise ValueError("unterminated double quote")
-
-
-def skip_expansion(s, i):
-    """Index after a $(...), $((...)), ${...} or backtick span at i, else i + 1."""
-    if s[i] == "`":
-        return close_escaped(s, i + 1, "`")
-    if s.startswith("$((", i):
-        return close_group(s, i + 2, "(", commands=False)
-    if s[i] == "$" and s[i + 1:i + 2] in GROUP_CLOSE:
-        return close_group(s, i + 2, s[i + 1], commands=s[i + 1] == "(")
-    return i + 1
-
-
-def close_group(s, i, opener, commands=True):
-    """Index after the bracket that closes a group whose body starts at i.
-
-    commands: the body is a command list ($( or <(), so it has comments and here-documents.
-    """
-    closer, depth, start, heredocs = GROUP_CLOSE[opener], 1, i, []
+def read_quoted(s, i, quote):
+    """(text, index after the closing quote) for a quoted part whose body starts at i."""
+    if quote == "'":
+        end = s.find("'", i)
+        if end < 0:
+            raise Unreadable("unterminated single quote")
+        return s[i:end], end + 1
+    out = []
     while i < len(s):
         c = s[i]
-        if c in (opener, closer):
-            depth += 1 if c == opener else -1
-            i += 1
-            if depth == 0:
-                return i
-        elif commands:
-            i = command_list_step(s, i, start, heredocs)
-        else:
-            i = group_step(s, i)
-    raise ValueError("unterminated " + opener)
-
-
-def group_step(s, i):
-    """Index after the quoting construct, expansion or character at i inside a group."""
-    c = s[i]
-    if c == "\\":
-        return i + 2
-    if c == "'":
-        return close_single(s, i + 1)
-    if c == '"':
-        return close_double(s, i + 1)
-    if s.startswith("$'", i):
-        return close_escaped(s, i + 2, "'")
-    return skip_expansion(s, i)
-
-
-def command_list_step(s, i, start, heredocs):
-    """group_step, plus the comments and here-documents of a command list."""
-    c = s[i]
-    if c == "#" and (i == start or s[i - 1] in WORD_END):
-        end = s.find("\n", i)
-        return len(s) if end < 0 else end
-    if c == "\n":
-        i = skip_heredoc_bodies(s, i + 1, heredocs)
-        heredocs.clear()
-        return i
-    if s.startswith("<<", i) and not s.startswith(HERE_STRING, i):
-        return read_heredoc_delimiter(s, i, heredocs)
-    return group_step(s, i)
-
-
-def read_heredoc_delimiter(s, i, heredocs):
-    """Index after the << or <<- operator at i and its delimiter word, which joins heredocs."""
-    strip_tabs = s.startswith(HEREDOC_STRIP_TABS, i)
-    i += len(HEREDOC_STRIP_TABS) if strip_tabs else len(HEREDOC_STRIP_TABS) - 1
-    while i < len(s) and s[i] in BLANKS:
+        if c == '"':
+            return "".join(out), i + 1
+        if c == "\\" and i + 1 < len(s):
+            nxt = s[i + 1]
+            if nxt != "\n":
+                out.append(nxt if nxt in DOUBLE_QUOTE_ESCAPES else c + nxt)
+            i += 2
+            continue
+        out.append(c)
         i += 1
-    if i >= len(s) or s[i] in WORD_END:
-        raise ValueError("here-document without a delimiter")
-    word, i = read_word(s, i)
-    heredocs.append((word.text, strip_tabs))
-    return i
-
-
-def word_piece(s, i):
-    """(end, text, quoted) of one quoting construct, expansion or plain character at i."""
-    c, nxt = s[i], s[i + 1:i + 2]
-    if c == "\\":
-        return (i + 2, "", False) if nxt == "\n" else (i + 2, nxt, True)
-    if c == "'":
-        end = close_single(s, i + 1)
-        return end, s[i + 1:end - 1], True
-    if c == '"':
-        end = close_double(s, i + 1)
-        return end, DOUBLE_QUOTE_ESCAPE.sub(unescape, s[i + 1:end - 1]), True
-    if c == "$" and nxt == "'":
-        end = close_escaped(s, i + 2, "'")
-        return end, ANSI_ESCAPE.sub(unescape, s[i + 2:end - 1]), True
-    end = skip_expansion(s, i)
-    return end, s[i:end], False
-
-
-def unescape(match):
-    """Escape letters such as \\n are not decoded; only the quoted character matters here."""
-    return "" if match.group(1) == "\n" else match.group(1)
+    raise Unreadable("unterminated double quote")
 
 
 def read_word(s, i):
-    """(Word, end) of the word at i; a <( or >( at its start is process substitution.
-
-    An unquoted ( right after NAME=, NAME+= or NAME[...]= opens an array value: everything
-    up to the matching ) belongs to this one word.
-    """
-    start, parts, quoted = i, [], False
-    if s[i] in "<>":
-        i = close_group(s, i + 2, "(")
-        parts.append(s[start:i])
+    """(Word, index after it) for the word starting at i."""
+    start, out = i, []
     while i < len(s) and s[i] not in WORD_END:
-        i, text, piece_quoted = word_piece(s, i)
-        parts.append(text)
-        quoted = quoted or piece_quoted
-    prefix = ARRAY_PREFIX.match(s[start:i]) if s.startswith("(", i) else None
-    if prefix is None:
-        return Word("".join(parts), s[start:i], quoted), i
-    elements, i = read_array(s, i + 1)
-    if i < len(s) and s[i] not in WORD_END:
-        raise ValueError("text after an array value")
-    value = ArrayValue(prefix.group(1), bool(prefix.group(2)), bool(prefix.group(3)), elements)
-    return Word("".join(parts), s[start:i], quoted, value), i
+        c = s[i]
+        if c in "'\"":
+            text, i = read_quoted(s, i + 1, c)
+            out.append(text)
+        elif c == "\\":
+            if i + 1 < len(s) and s[i + 1] != "\n":
+                out.append(s[i + 1])
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return Word("".join(out), s[start:i]), i
 
 
-def read_array(s, i):
-    """(element Words, end) of an array value whose body starts at i, up to its closing )."""
-    elements = []
+def read_operator(s, i):
+    j = i
+    while j < len(s) and s[j] in OPERATOR_CHARS:
+        j += 1
+    op = s[i:j]
+    if op not in SEPARATORS and op not in REDIRECTS:
+        raise Unreadable("operator " + op)
+    return op, j
+
+
+def shell_tokens(s):
+    """Words and operators of a script made of plain simple commands."""
+    if any(part in s for part in UNREADABLE_TEXT):
+        raise Unreadable("substitution, here-document or ANSI-C quote")
+    tokens, i = [], 0
     while i < len(s):
         c = s[i]
-        if c in BLANKS or c == NEWLINE:
+        if c in BLANKS:
             i += 1
-        elif s.startswith("\\\n", i):
+        elif c == "\\" and s.startswith("\n", i + 1):
             i += 2
+        elif c == "\n":
+            tokens.append(NEWLINE)
+            i += 1
         elif c == "#":
-            i = line_end(s, i)
-        elif c == ")":
-            return tuple(elements), i + 1
-        elif c in WORD_END:
-            raise ValueError("operator inside an array value")
+            end = s.find("\n", i)
+            i = len(s) if end < 0 else end
+        elif c in OPERATOR_CHARS:
+            op, i = read_operator(s, i)
+            tokens.append(op)
         else:
             word, i = read_word(s, i)
-            if word.array is not None:
-                raise ValueError("array value inside an array value")
-            elements.append(word)
-    raise ValueError("unterminated array value")
+            if word.raw.isdigit() and i < len(s) and s[i] in "<>":
+                continue  # a file descriptor number of the redirection that follows
+            tokens.append(word)
+    return tokens
 
 
-def line_end(s, i):
-    """Index of the newline that ends the line holding i, or the end of s."""
-    end = s.find(NEWLINE, i)
-    return len(s) if end < 0 else end
-
-
-def skip_heredoc_bodies(s, i, heredocs):
-    """Index after the bodies of the here-documents opened on the line that ended before i."""
-    for delimiter, strip_tabs in heredocs:
-        while i < len(s):
-            end = s.find("\n", i)
-            line, i = (s[i:], len(s)) if end < 0 else (s[i:end], end + 1)
-            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
-                break
-    return i
-
-
-Token = collections.namedtuple("Token", "kind value")  # kind WORD (value a Word), OP (a str) or END
-WORD, OP, END = "word", "op", "end"
-END_TOKEN = Token(END, None)
-
-
-class Lexer:
-    """The words and control operators of a shell script, one token at a time.
-
-    A redirection never reaches the parser: the operator, an fd number before it and its
-    target are consumed here, and the target's text is kept in side for the variable
-    bookkeeping, as are here-document bodies, which are skipped at the end of their line.
-    """
-
-    def __init__(self, script):
-        self.s, self.i = script, 0
-        self.heredocs, self.side, self.peeked = [], [], None
-
-    def peek(self):
-        if self.peeked is None:
-            self.peeked = self.read()
-        return self.peeked
-
-    def take(self):
-        token, self.peeked = self.peek(), None
-        return token
-
-    def read(self):
-        s = self.s
-        while self.i < len(s):
-            c = s[self.i]
-            if c in BLANKS:
-                self.i += 1
-            elif s.startswith("\\\n", self.i):
-                self.i += 2
-            elif c == "#":  # between tokens, so at the start of a word
-                self.i = line_end(s, self.i)
-            elif c == NEWLINE:
-                self.skip_bodies()
-                return Token(OP, NEWLINE)
-            elif s.startswith("&>", self.i) or (c in "<>" and s[self.i + 1:self.i + 2] != "("):
-                self.redirect()
-            elif c in CONTROL_CHARS:
-                op = next(op for op in OPERATORS if s.startswith(op, self.i))
-                self.i += len(op)
-                return Token(OP, op)
-            else:
-                word, self.i = read_word(s, self.i)
-                if not (word.raw.isdigit() and s[self.i:self.i + 1] in ("<", ">")):
-                    return Token(WORD, word)  # an fd number before a redirect is not a word
-        return END_TOKEN
-
-    def skip_bodies(self):
-        start = self.i + 1
-        self.i = skip_heredoc_bodies(self.s, start, self.heredocs)
-        if self.heredocs:
-            self.side.append(self.s[start:self.i])
-        self.heredocs = []
-
-    def redirect(self):
-        s = self.s
-        op = next(op for op in REDIRECTS if s.startswith(op, self.i))
-        self.i += len(op)
-        while s.startswith("\\\n", self.i) or s[self.i:self.i + 1] in tuple(BLANKS):
-            self.i += 2 if s[self.i] == "\\" else 1
-        if self.i >= len(s) or (s[self.i] in WORD_END and not s.startswith(("<(", ">("), self.i)):
-            raise ValueError("redirect without a target")
-        word, self.i = read_word(s, self.i)
-        self.side.append(word.raw)
-        if op in HEREDOC_OPERATORS:
-            self.heredocs.append((word.text, op == HEREDOC_STRIP_TABS))
-
-    def try_arithmetic(self):
-        """After a ( at command start: the text of a (( ... )) command, else None (a subshell)."""
-        s, i = self.s, self.i
-        if not s.startswith("(", i):
-            return None
-        inner = close_group(s, i + 1, "(", commands=False)
-        if not s.startswith(")", inner):
-            return None
-        self.i = inner + 1
-        return s[i:self.i]
-
-    def conditional(self):
-        """After [[: the text up to and including the closing ]] word; nothing in it is a command."""
-        s, start = self.s, self.i
-        while self.i < len(s):
-            c = s[self.i]
-            if c in BLANKS or c == NEWLINE:
-                self.i += 1
-            elif s.startswith("\\\n", self.i):
-                self.i += 2
-            elif c == "#":
-                self.i = line_end(s, self.i)
-            elif c == ";":
-                raise ValueError("; inside [[ ]]")
-            elif c in WORD_END:
-                self.i += 1  # && || ! ( ) < > are operators of the expression
-            else:
-                word, self.i = read_word(s, self.i)
-                if word.raw == "]]":
-                    return s[start:self.i]
-        raise ValueError("unterminated [[")
-
-
-# Parsed items, in source order. Cmd: a simple command; Text: words that are expanded but
-# never run (for and case words, [[ ]], (( )), redirect targets, here-document bodies);
-# Func: a function definition; Sub: a subshell, whose variables and functions do not persist.
-Cmd = collections.namedtuple("Cmd", "words side")
-Text = collections.namedtuple("Text", "raw")
-Func = collections.namedtuple("Func", "name body")
-Sub = collections.namedtuple("Sub", "items")
-
-
-def is_assignment(word):
-    return word.array is not None or ASSIGNMENT.match(word.raw) is not None
-
-
-class ShellParser:
-    """A recursive-descent reader of the Bash grammar; raises ValueError on a syntax error."""
-
-    def __init__(self, script):
-        self.lex = Lexer(script)
-
-    def parse(self):
-        items = self.command_list(allow_empty=True)
-        if self.lex.peek().kind != END:
-            raise ValueError("unexpected token")
-        return items
-
-    def is_word(self, token, *raws):
-        return token.kind == WORD and not token.value.quoted and token.value.raw in raws
-
-    def expect_word(self, raw):
-        if not self.is_word(self.lex.take(), raw):
-            raise ValueError("expected " + raw)
-
-    def expect_op(self, op):
-        if self.lex.take() != Token(OP, op):
-            raise ValueError("expected " + op)
-
-    def skip_newlines(self):
-        while self.lex.peek() == Token(OP, NEWLINE):
-            self.lex.take()
-
-    def at_stop(self, stops):
-        token = self.lex.peek()
-        if token.kind == OP:
-            return token.value in stops
-        return token.kind == END or self.is_word(token, *stops)
-
-    def flush_side(self):
-        items, self.lex.side = [Text(raw) for raw in self.lex.side], []
-        return items
-
-    def command_list(self, stops=(), allow_empty=False):
-        """Commands up to a stop word or operator at command start (or the end), which stays unread."""
-        items, count = [], 0
-        self.skip_newlines()
-        while not self.at_stop(stops):
-            part, count = self.and_or(), count + 1
-            token = self.lex.peek()
-            items.extend([Sub(tuple(part))] if token == Token(OP, "&") else part)
-            if token.kind != OP or token.value not in SEPARATORS:
-                break
-            self.lex.take()
-            self.skip_newlines()
-            items.extend(self.flush_side())
-        if not count and not allow_empty:
-            raise ValueError("empty command list")
-        return items
-
-    def and_or(self):
-        items = self.pipeline()
-        while self.lex.peek() in (Token(OP, "&&"), Token(OP, "||")):
-            self.lex.take()
-            self.skip_newlines()
-            items = items + self.pipeline()
-        return items
-
-    def pipeline(self):
-        while self.is_word(self.lex.peek(), "!", "time"):
-            if self.lex.take().value.raw == "time" and self.is_word(self.lex.peek(), TIME_POSIX_FLAG):
-                self.lex.take()
-        parts = [self.command()]
-        while self.lex.peek() in (Token(OP, "|"), Token(OP, "|&")):
-            self.lex.take()
-            self.skip_newlines()
-            parts.append(self.command())
-        return parts[0] if len(parts) == 1 else [Sub(tuple(part)) for part in parts]
-
-    def command(self):
-        token = self.lex.peek()
-        if token == Token(OP, "("):
-            self.lex.take()
-            return self.paren()
-        if token.kind != WORD:
-            raise ValueError("expected a command")
-        if self.is_word(token, *COMPOUND_COMMANDS):
-            self.lex.take()
-            return getattr(self, COMPOUND_COMMANDS[token.value.raw])(token.value.raw)
-        if self.is_word(token, *CLOSING_WORDS):
-            raise ValueError("unexpected " + token.value.raw)
-        return self.simple_command()
-
-    def paren(self):
-        arithmetic = self.lex.try_arithmetic()
-        if arithmetic is not None:
-            return [Text(arithmetic)]
-        body = self.command_list((")",))
-        self.expect_op(")")
-        return [Sub(tuple(body))]
-
-    def brace_group(self, _keyword="{"):
-        body = self.command_list(("}",))
-        self.expect_word("}")
-        return body
-
-    def take_keyword(self):
-        token = self.lex.take()
-        return token.value.raw if token.kind == WORD and not token.value.quoted else None
-
-    def if_command(self, keyword):
-        items = []
-        while keyword in ("if", "elif"):
-            items += self.command_list(("then",))
-            self.expect_word("then")
-            items += self.command_list(("elif", "else", "fi"))
-            keyword = self.take_keyword()
-        if keyword == "else":
-            items += self.command_list(("fi",))
-            keyword = self.take_keyword()
-        if keyword != "fi":
-            raise ValueError("expected fi")
-        return items
-
-    def loop_command(self, _keyword):
-        return self.command_list(("do",)) + self.do_group(allow_brace=False)
-
-    def do_group(self, allow_brace):
-        if allow_brace and self.is_word(self.lex.peek(), "{"):
-            self.lex.take()
-            return self.brace_group()
-        self.expect_word("do")
-        body = self.command_list(("done",))
-        self.expect_word("done")
-        return body
-
-    def for_command(self, keyword):
-        token = self.lex.take()
-        if keyword == "for" and token == Token(OP, "("):
-            arithmetic = self.lex.try_arithmetic()
-            if arithmetic is None:
-                raise ValueError("expected (( after for")
-            items = [Text(arithmetic)]
-        elif token.kind == WORD:
-            items = self.word_list()
+def simple_commands(tokens):
+    """Split tokens into simple commands (lists of Words); redirections and targets dropped."""
+    commands, current, skip = [], [], False
+    for tok in tokens:
+        if isinstance(tok, Word):
+            if not skip:
+                current.append(tok)
+            skip = False
+        elif tok in REDIRECTS:
+            skip = True
         else:
-            raise ValueError("expected a name after " + keyword)
-        if self.lex.peek() == Token(OP, ";"):
-            self.lex.take()
-        self.skip_newlines()
-        return items + self.do_group(allow_brace=True)
-
-    def select_command(self, keyword):
-        return self.for_command(keyword)
-
-    def word_list(self):
-        """The optional 'in words' of for and select, up to its ; or newline (left unread)."""
-        self.skip_newlines()
-        if not self.is_word(self.lex.peek(), "in"):
-            return []
-        self.lex.take()
-        items = []
-        while self.lex.peek().kind == WORD:
-            items.append(Text(self.lex.take().value.raw))
-        if self.lex.peek() not in (Token(OP, ";"), Token(OP, NEWLINE)):
-            raise ValueError("expected ; or newline after the word list")
-        return items
-
-    def case_command(self, _keyword):
-        subject = self.lex.take()
-        if subject.kind != WORD:
-            raise ValueError("expected a word after case")
-        items = [Text(subject.value.raw)]
-        self.skip_newlines()
-        self.expect_word("in")
-        self.skip_newlines()
-        while not self.is_word(self.lex.peek(), "esac"):
-            items += self.case_item()
-            if self.lex.peek().kind != OP or self.lex.peek().value not in CASE_ENDS:
-                break
-            self.lex.take()
-            self.skip_newlines()
-        self.expect_word("esac")
-        return items
-
-    def case_item(self):
-        if self.lex.peek() == Token(OP, "("):
-            self.lex.take()
-        items = [self.pattern()]
-        while self.lex.peek() == Token(OP, "|"):
-            self.lex.take()
-            items.append(self.pattern())
-        self.expect_op(")")
-        return items + self.command_list(("esac",) + CASE_ENDS, allow_empty=True)
-
-    def pattern(self):
-        token = self.lex.take()
-        if token.kind != WORD:
-            raise ValueError("expected a case pattern")
-        return Text(token.value.raw)
-
-    def conditional(self, _keyword):
-        return [Text(self.lex.conditional())]
-
-    def function_keyword(self, _keyword):
-        name = self.lex.take()
-        if name.kind != WORD:
-            raise ValueError("expected a function name")
-        if self.lex.peek() == Token(OP, "("):
-            self.lex.take()
-            if self.lex.peek() != Token(OP, ")"):  # function NAME ( list ): a subshell body
-                body = self.command_list((")",))
-                self.expect_op(")")
-                return [Func(name.value, (Sub(tuple(body)),))]
-            self.lex.take()
-        return [Func(name.value, tuple(self.function_body()))]
-
-    def function_body(self):
-        self.skip_newlines()
-        token = self.lex.peek()
-        if token == Token(OP, "("):
-            self.lex.take()
-            return self.paren()
-        if not self.is_word(token, *BODY_COMMANDS):
-            raise ValueError("a function body is a compound command")
-        self.lex.take()
-        return getattr(self, COMPOUND_COMMANDS[token.value.raw])(token.value.raw)
-
-    def starts_compound(self, token):
-        return token == Token(OP, "(") or self.is_word(token, *BODY_COMMANDS)
-
-    def coproc_command(self, _keyword):
-        """coproc [NAME] command: parsed for its syntax, never followed (a wrapper)."""
-        if not self.starts_compound(self.lex.peek()):
-            first = self.lex.take()
-            if first.kind != WORD:
-                raise ValueError("expected a command after coproc")
-            if not self.starts_compound(self.lex.peek()):
-                self.simple_command(first.value)
-                return [Text("")]
-        self.command()
-        return [Text("")]
-
-    def simple_command(self, first=None):
-        words = [first] if first else []
-        while self.lex.peek().kind == WORD:
-            words.append(self.lex.take().value)
-        side, self.lex.side = tuple(self.lex.side), []
-        if self.lex.peek() == Token(OP, "("):
-            return self.function_definition(words)
-        program = next((k for k, word in enumerate(words) if not is_assignment(word)), len(words))
-        declares = program < len(words) and not words[program].quoted and words[program].raw in DECLARATIONS
-        if not declares and any(word.array is not None for word in words[program:]):
-            raise ValueError("array value outside an assignment")
-        return [Cmd(tuple(words), side)]
-
-    def function_definition(self, words):
-        if len(words) != 1 or is_assignment(words[0]):
-            raise ValueError("( after a word")
-        self.lex.take()
-        self.expect_op(")")
-        return [Func(words[0], tuple(self.function_body()))]
+            commands.append(current)
+            current, skip = [], False
+    commands.append(current)
+    return [cmd for cmd in commands if cmd]
 
 
-# ---- what the parsed script executes ------------------------------------------
-# Walks the items in order with what is known so far: arrays and literal scalar values by
-# name, function bodies by name. Anything that could change them in a way not modelled
-# here forgets them, so a reading error can only miss a launch, never invent one.
-
-@dataclasses.dataclass
-class ShellState:
-    values: dict  # name -> list of Words (an array, never changed in place) or one Word (a literal scalar)
-    functions: dict  # name -> body items
-    budget: list  # function calls still allowed to be followed, shared with subshells
-    stopped: bool = False
-    custom_ifs: bool = False  # IFS was named, so unquoted splitting is not known
-
-    def copy(self):
-        return ShellState(dict(self.values), dict(self.functions), self.budget, self.stopped,
-                          self.custom_ifs)
-
-    def forget_all(self):
-        self.values.clear()
-        self.functions.clear()
-
-
-def mentions(text, name):
-    """True when text names the variable other than by reading it whole ($N, ${N}, ${N[@]}, ${#N[*]})."""
-    if name not in text:
-        return False
-    reads = re.compile(r"\$\{#?%s(?:\[[@*0-9]*\])?\}|\$%s(?![A-Za-z0-9_])" % (name, name))
-    return re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % name, reads.sub("", text)) is not None
-
-
-def forget_mentions(state, text):
-    state.custom_ifs = state.custom_ifs or IFS_NAME in text
-    for name in [name for name in state.values if mentions(text, name)]:
-        del state.values[name]
-
-
-def mention_text(cmd):
-    raws = list(cmd.side)
-    for word in cmd.words:
-        raws.extend(e.raw for e in word.array.elements) if word.array else raws.append(word.raw)
-    return NEWLINE.join(raws)
-
-
-def walk(items, state, active=frozenset(), frame=None):
-    """True when the items execute a launch. active: the function call chain; frame: its local names."""
-    for item in items:
-        if state.stopped:
-            return False
-        if isinstance(item, Text):
-            forget_mentions(state, item.raw)
-        elif isinstance(item, Sub):
-            if walk(item.items, state.copy(), active, None if frame is None else set()):
-                return True
-        elif isinstance(item, Func):
-            define_function(state, item)
-        elif run_command(item, state, active, frame):
-            return True
-    return False
-
-
-def define_function(state, func):
-    name = func.name
-    if not name.quoted and "$" not in name.raw and "`" not in name.raw:
-        state.functions[name.text] = func.body
-
-
-def run_command(cmd, state, active, frame):
-    words = cmd.words
-    forget_mentions(state, mention_text(cmd))
-    program = next((k for k, word in enumerate(words) if not is_assignment(word)), len(words))
-    if program == len(words):
-        for word in words:
-            assign(state, word)
-        return False
-    expanded = expand_program(words[program], state)
-    if expanded is None:  # an array or variable whose value is not known: any program
-        state.forget_all()
-        return False
-    command = expanded + list(words[program + 1:])
-    return bool(command) and run_simple(command, state, active, frame)
-
-
-def expand_program(word, state):
-    """The words a program word or array element stands for, using known values; None when unknown."""
-    array = ARRAY_EXPANSION.match(word.raw)
-    if array:
-        quoted, name, kind = array.groups()
-        elements = state.values.get(name)
-        if not isinstance(elements, list):
-            return None
-        if quoted and kind == "@":
-            return list(elements)
-        if quoted:  # "${NAME[*]}" joins the elements into one word
-            joined = " ".join(e.text for e in elements)
-            return [Word(joined, joined, True)]
-        if state.custom_ifs:
-            return None
-        return [split for e in elements for split in split_element(e)]
-    quoted = len(word.raw) >= 2 and word.raw[0] == word.raw[-1] == '"'
-    variable = PROGRAM_VARIABLE.match(word.raw[1:-1] if quoted else word.raw)
-    if variable is None or (variable.group(1) or variable.group(2)) not in state.values:
-        return [word]
-    if state.custom_ifs and not quoted:
-        return None
-    value = state.values[variable.group(1) or variable.group(2)]
-    value = (value[0] if value else None) if isinstance(value, list) else value
-    return None if value is None or not value.text else [value]
-
-
-def split_element(word):
-    """An array element after unquoted expansion: split at blanks, dropped when empty."""
-    if "$" in word.raw or "`" in word.raw:
-        return [word]
-    return [Word(part, part, True) for part in word.text.split()]
-
-
-def run_simple(command, state, active, frame):
-    name = command[0].text
-    if name in state.functions:
-        return call_function(name, state, active)
-    if name in DECLARATIONS:
-        declare(command, state, frame)
-    elif name in STATE_RESETS:
-        state.forget_all()
-    elif name == "unset":
-        for word in command[1:]:
-            state.values.pop(word.text, None)
-            state.functions.pop(word.text, None)
-    elif stops_execution([word.text for word in command]):
-        state.stopped = True
-    elif is_launch(command):
-        return True
-    elif "$" in command[0].raw or "`" in command[0].raw:
-        state.forget_all()  # an unknown program, which may be a function that changes them
-    return False
-
-
-def call_function(name, state, active):
-    if name in active or state.budget[0] <= 0:
-        state.forget_all()  # recursion, or too many calls: what it changes is not followed
-        return False
-    state.budget[0] -= 1
-    saved, frame = dict(state.values), set()
-    if walk(state.functions[name], state, active | {name}, frame):
-        return True
-    for local in frame:
-        if local in saved:
-            state.values[local] = saved[local]
-        else:
-            state.values.pop(local, None)
-    return False
-
-
-def declare(command, state, frame):
-    local = frame is not None and command[0].text in LOCAL_DECLARATIONS \
-        and not any(GLOBAL_FLAG.match(word.text) for word in command[1:])
-    for word in command[1:]:
-        name = word.array.name if word.array else DECLARED_NAME.match(word.raw)
-        if name is None:
-            continue
-        if local:
-            frame.add(name if isinstance(name, str) else name.group(1))
-        assign(state, word)
-
-
-def assign(state, word):
-    """Remember an array, or a scalar with a literal value; forget what cannot be known."""
-    if word.array is not None:
-        name, indexed, append, elements = word.array
-        old = state.values.pop(name, None)
-        if indexed or any(e.raw.startswith("[") for e in elements):
-            return  # NAME[i]=( ) fails in bash; [i]=value elements are not followed
-        expanded = [expand_program(e, state) for e in elements]  # bash expands at assignment
-        if None in expanded:
-            return
-        elements = [w for words in expanded for w in words]
-        if not append:
-            state.values[name] = elements
-        elif isinstance(old, list):
-            state.values[name] = old + elements
-        return
-    match = ASSIGNMENT.match(word.raw)
-    if match is None:
-        return
-    name, old = match.group(1), state.values.pop(match.group(1), None)
-    value_raw = word.raw[match.end():]
-    if match.group(2) or match.group(3) or isinstance(old, list) or "$" in value_raw or "`" in value_raw:
-        return
-    state.values[name] = Word(word.text[match.end():], value_raw, word.quoted)
-
-
-def stops_execution(texts):
-    """set -n (noexec) runs nothing after it; with expand_aliases a later word may be an alias."""
-    if texts[0] == "set":
-        return any(NOEXEC_FLAG.match(t) for t in texts[1:]) or ("-o" in texts and "noexec" in texts)
-    return texts[0] == "shopt" and "-s" in texts and "expand_aliases" in texts
-
-
-def is_launch(command):
-    if not is_orca_program(command[0]):
-        return False
-    texts = [word.text for word in command]
-    return texts[1:1 + len(LAUNCH_WORDS)] == LAUNCH_WORDS and HELP_FLAG not in texts
-
-
-def is_orca_program(word):
-    """True for the Orca CLI by basename, or for one shell variable named after it."""
-    if os.path.basename(word.text) in ORCA_PROGRAMS:
-        return True
+def program_variable(word):
+    """The variable name when the program word is one Orca shell variable, else None."""
     raw = word.raw
     if len(raw) >= 2 and raw[0] == raw[-1] == '"':
         raw = raw[1:-1]
-    variable = PROGRAM_VARIABLE.match(raw)
-    return variable is not None \
-        and ORCA_VARIABLE_PART in (variable.group(1) or variable.group(2)).lower()
+    match = PROGRAM_VARIABLE.match(raw)
+    if match is None:
+        return None
+    name, default = match.group(1) or match.group(2), match.group(3)
+    if ORCA_VARIABLE_PART not in name.lower():
+        return None
+    if default and ("$" in default or os.path.basename(default) not in ORCA_PROGRAMS):
+        raise Unreadable("default program " + default)
+    return name
 
 
-def runs_launch(script):
-    """True when a shell command string executes an Orca worker launch."""
+def not_plain(texts):
+    """True when a command changes how later words run, or is shell structure."""
+    program = texts[0]
+    if program in STRUCTURE_WORDS or os.path.basename(program) in STATE_COMMANDS:
+        return True
+    if program == "set":
+        return any(NOEXEC_FLAG.match(t) for t in texts[1:]) or "noexec" in texts
+    if program == "shopt":
+        return "expand_aliases" in texts
+    return os.path.basename(program) in WRAPPERS and any(LAUNCH_HINT in t for t in texts)
+
+
+def launch_status(script):
+    """LAUNCH, UNCLEAR or None for a shell command string; see --help under Launch rule."""
     if not isinstance(script, str) or LAUNCH_HINT not in script:
-        return False
+        return None
     try:
-        items = ShellParser(script).parse()
-        return walk(items, ShellState({}, {}, [MAX_FUNCTION_CALLS]))
-    except (ValueError, RecursionError):
-        return False
+        commands = simple_commands(shell_tokens(script))
+    except Unreadable:
+        return UNCLEAR
+    launched, variables, others = False, set(), []
+    for cmd in commands:
+        while cmd and ASSIGNMENT.match(cmd[0].text):
+            others.append(cmd[0].text)
+            cmd = cmd[1:]
+        if not cmd:
+            continue
+        texts = [word.text for word in cmd]
+        if not_plain(texts):
+            return UNCLEAR
+        others.extend(texts[1:])
+        if os.path.basename(texts[0]) in BINDING_COMMANDS:
+            others.append(BINDING_MARK)
+        if texts[1:1 + len(LAUNCH_WORDS)] != LAUNCH_WORDS or HELP_FLAG in texts:
+            others.append(texts[0])
+            continue
+        try:
+            name = program_variable(cmd[0])
+        except Unreadable:
+            return UNCLEAR
+        if name is not None:
+            variables.add(name)
+            launched = True
+        elif "$" not in cmd[0].raw and os.path.basename(texts[0]) in ORCA_PROGRAMS:
+            launched = True
+        else:
+            others.append(texts[0])
+    if variables and (BINDING_MARK in others
+                      or any(name in word for name in variables for word in others)):
+        return UNCLEAR  # the script itself may set the variable the launch runs
+    return LAUNCH if launched else None
 
 
 def task_of(cwd):
@@ -1084,6 +438,7 @@ class Session:
     agent: str
     cwd: str = ""
     spawned: bool = False
+    unclear: bool = False
     dispatches: int = 0
     prs: set = dataclasses.field(default_factory=set)
     efforts: set = dataclasses.field(default_factory=set)
@@ -1095,7 +450,13 @@ class Session:
     def role(self):
         if self.dispatches:  # structural evidence first; see --help under Roles
             return "worker"
-        return "orchestrator" if self.spawned else "other"
+        if self.spawned:
+            return "orchestrator"
+        return "unknown" if self.unclear else "other"
+
+    def note_launch(self, status):
+        self.spawned = self.spawned or status == LAUNCH
+        self.unclear = self.unclear or status == UNCLEAR
 
     def touch(self, ts):
         if ts is None:
@@ -1276,9 +637,8 @@ def claude_assistant(rec, sess, store, sid):
     content = msg.get("content")
     for block in content if isinstance(content, list) else ():
         if isinstance(block, dict) and block.get("type") == "tool_use" \
-                and block.get("name") == "Bash" and isinstance(block.get("input"), dict) \
-                and runs_launch(block["input"].get("command")):
-            sess.spawned = True
+                and block.get("name") == "Bash" and isinstance(block.get("input"), dict):
+            sess.note_launch(launch_status(block["input"].get("command")))
     model = msg.get("model") if isinstance(msg.get("model"), str) else "unknown"
     if model == SYNTHETIC_MODEL or not isinstance(msg.get("usage"), dict):
         return
@@ -1328,15 +688,17 @@ def codex_tokens(usage):
 
 
 def codex_launch(item):
-    """True for a CommandExecution item whose [shell, -lc, script] runs a launch."""
+    """launch_status of a CommandExecution item whose command is [shell, -lc, script], else None."""
     if not isinstance(item, dict) or item.get("type") != "CommandExecution":
-        return False
+        return None
     command = item.get("command")
     if not (isinstance(command, list) and len(command) == 3
             and all(isinstance(word, str) for word in command)):
-        return False
+        return None
     shell, flag, script = command
-    return os.path.basename(shell) in SHELLS and flag in SHELL_SCRIPT_FLAGS and runs_launch(script)
+    if os.path.basename(shell) not in SHELLS or flag not in SHELL_SCRIPT_FLAGS:
+        return None
+    return launch_status(script)
 
 
 class CodexState:
@@ -1363,9 +725,8 @@ class CodexState:
             self.response_item(payload)
         elif kind == "event_msg" and payload.get("type") == "token_count":
             self.token_count(payload.get("info"))
-        elif kind == "event_msg" and payload.get("type") == "item_completed" \
-                and codex_launch(payload.get("item")):
-            self.sess.spawned = True
+        elif kind == "event_msg" and payload.get("type") == "item_completed":
+            self.sess.note_launch(codex_launch(payload.get("item")))
 
     def turn_context(self, payload):
         if isinstance(payload.get("model"), str):
@@ -1440,8 +801,8 @@ def dsh_record(rec, sess, store):
         sess.touch(ms_to_ts(rec.get("createdAt")))
     elif kind == "user/message":
         sess.dispatches += sum(is_dispatch_prompt(t) for t in codex_texts(data))
-    elif kind == "tool/call" and runs_launch(dsh_command(data)):
-        sess.spawned = True
+    elif kind == "tool/call":
+        sess.note_launch(launch_status(dsh_command(data)))
     elif kind == "assistant/message":
         dsh_call(rec, data, sess, store)  # never descends into data["stream"]
 

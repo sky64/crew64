@@ -253,26 +253,26 @@ chk "range: --since alone keeps the later day" "$TMP/late.json" \
 
 # ---- 6 Summary ---------------------------------------------------------------------------
 chk "summary: Claude token shares, total and per kind" "$TMP/full.json" '(s:=d["summary"]["token_share_pct"]["claude"]) and
-s["total"]=={"orchestrator":0.0,"worker":96.3,"other":3.7} and
-s["input"]=={"orchestrator":0.0,"worker":95.7,"other":4.3} and
-s["cache_read"]=={"orchestrator":0.0,"worker":95.7,"other":4.3} and
-s["cache_creation"]=={"orchestrator":0.0,"worker":100.0,"other":0.0} and
-s["output"]=={"orchestrator":0.0,"worker":96.7,"other":3.3}'
+s["total"]=={"orchestrator":0.0,"worker":96.3,"unknown":0.0,"other":3.7} and
+s["input"]=={"orchestrator":0.0,"worker":95.7,"unknown":0.0,"other":4.3} and
+s["cache_read"]=={"orchestrator":0.0,"worker":95.7,"unknown":0.0,"other":4.3} and
+s["cache_creation"]=={"orchestrator":0.0,"worker":100.0,"unknown":0.0,"other":0.0} and
+s["output"]=={"orchestrator":0.0,"worker":96.7,"unknown":0.0,"other":3.3}'
 chk "summary: shares over all agents" "$TMP/full.json" '(s:=d["summary"]["token_share_pct"]["all"]) and
-s["total"]=={"orchestrator":0.0,"worker":98.2,"other":1.8} and
-s["input"]=={"orchestrator":0.0,"worker":99.6,"other":0.4} and
-s["output"]=={"orchestrator":0.0,"worker":98.9,"other":1.1}'
+s["total"]=={"orchestrator":0.0,"worker":98.2,"unknown":0.0,"other":1.8} and
+s["input"]=={"orchestrator":0.0,"worker":99.6,"unknown":0.0,"other":0.4} and
+s["output"]=={"orchestrator":0.0,"worker":98.9,"unknown":0.0,"other":1.1}'
 chk "summary: cost estimate shares from the last cost-state of each session, labelled" "$TMP/full.json" '(c:=d["summary"]["cost_estimate"]) and
-c["label"]=="Claude Code estimate, not a bill" and c["usd"]=={"orchestrator":0.0,"worker":4.0,"other":2.0} and
-c["share_pct"]=={"orchestrator":0.0,"worker":66.7,"other":33.3} and c["sessions_counted"]==4'
+c["label"]=="Claude Code estimate, not a bill" and c["usd"]=={"orchestrator":0.0,"worker":4.0,"unknown":0.0,"other":2.0} and
+c["share_pct"]=={"orchestrator":0.0,"worker":66.7,"unknown":0.0,"other":33.3} and c["sessions_counted"]==4'
 chk "summary: median context per call, Claude, per role" "$TMP/full.json" \
-  'd["summary"]["median_context_per_call"]=={"orchestrator":None,"worker":435,"other":44}'
+  'd["summary"]["median_context_per_call"]=={"orchestrator":None,"worker":435,"unknown":None,"other":44}'
 chk "summary: cost counts only sessions with a counted call in range" "$TMP/day.json" \
-  'd["summary"]["cost_estimate"]["usd"]=={"orchestrator":0.0,"worker":4.0,"other":0.0} and d["summary"]["cost_estimate"]["sessions_counted"]==2'
+  'd["summary"]["cost_estimate"]["usd"]=={"orchestrator":0.0,"worker":4.0,"unknown":0.0,"other":0.0} and d["summary"]["cost_estimate"]["sessions_counted"]==2'
 run >"$TMP/full.txt" 2>/dev/null
 grep -qF "$LABEL" "$TMP/full.txt" && ok "text: cost-estimate label present" || bad "text: label missing"
-grep -qF "orchestrator 0.0%  worker 96.3%  other 3.7%" "$TMP/full.txt" && ok "text: Claude total share line" || bad "text: share line missing"
-grep -qF "orchestrator 0.0%  worker 98.2%  other 1.8%" "$TMP/full.txt" && ok "text: all-agents total share line" || bad "text: all share line missing"
+grep -qF "orchestrator 0.0%  worker 96.3%  unknown 0.0%  other 3.7%" "$TMP/full.txt" && ok "text: Claude total share line" || bad "text: share line missing"
+grep -qF "orchestrator 0.0%  worker 98.2%  unknown 0.0%  other 1.8%" "$TMP/full.txt" && ok "text: all-agents total share line" || bad "text: all share line missing"
 
 # ---- 7 Orca overlay ------------------------------------------------------------------------
 cat > "$TMP/orca-stub" <<'EOF'
@@ -341,7 +341,7 @@ chk "json: --by session gives one row per session, model and role" "$TMP/bysessi
 chk "json: --by task default has 7 rows" "$TMP/full.json" 'len(d["rows"])==7 and "session" not in d["rows"][0]'
 run --format json --task misc >"$TMP/task.json" 2>/dev/null
 chk "--task keeps only that task, summary follows" "$TMP/task.json" \
-  '[r["task"] for r in d["rows"]]==["misc"] and d["summary"]["token_share_pct"]["claude"]["total"]=={"orchestrator":0.0,"worker":0.0,"other":100.0}'
+  '[r["task"] for r in d["rows"]]==["misc"] and d["summary"]["token_share_pct"]["claude"]["total"]=={"orchestrator":0.0,"worker":0.0,"unknown":0.0,"other":100.0}'
 run --format json --task misc --task dsh-task >"$TMP/task2.json" 2>/dev/null
 chk "--task is repeatable" "$TMP/task2.json" 'sorted(r["task"] for r in d["rows"])==["dsh-task","misc"]'
 run --format json --task nope >"$TMP/task0.json" 2>/dev/null; rc=$?
@@ -393,6 +393,11 @@ CASES = [
     # A function holding the launch: defined only, then defined and called.
     ("func-only", False, "shell", "start() { " + LAUNCH + "; }\necho ready"),
     ("func-called", False, "shell", "start() { " + LAUNCH + "; }\necho ready\nstart"),
+    # The last review's blocker: a prefix assignment to a function, and a loop variable.
+    ("prefix-func", False, "shell", 'f() { "$ORCA" orchestration worker-start; }\nORCA=echo f'),
+    ("loop-var", False, "shell", 'for ORCA in echo; do "$ORCA" orchestration worker-start; done'),
+    # A plain launch in one call and an unclear one in another: the plain launch decides.
+    ("plain-and-unclear", False, "shell2", (ARRAY, LAUNCH)),
 ]
 CLAUDE_ONLY = [
     ("env-launch", False, "shell", "ORCA_X=1 /opt/bin/orca-dev orchestration worker-start --agent dsh"),
@@ -415,12 +420,13 @@ CLAUDE_ONLY = [
 # ---- Claude: tool_use name Bash, input.command ----
 def claude(task, dispatched, kind, text):
     cwd, sid = "/v/claude-" + task, "c-" + task
-    tool = {"type": "tool_use", "name": "Bash", "input": {"command": text, "description": "d"}} if kind == "shell" \
-        else {"type": "tool_use", "name": "Write", "input": {"file_path": "/v/x.md", "content": text}}
+    texts = text if kind == "shell2" else (text,)
+    tools = [{"type": "tool_use", "name": "Bash", "input": {"command": t, "description": "d"}} for t in texts] \
+        if kind != "other" else [{"type": "tool_use", "name": "Write", "input": {"file_path": "/v/x.md", "content": text}}]
     lines = [{"type": "user", "timestamp": "2026-11-20T10:00:00Z", "cwd": cwd, "sessionId": sid,
               "message": {"role": "user", "content": [{"type": "text", "text": (MARK if dispatched else "hi ") + "go"}]}},
              {"type": "assistant", "timestamp": "2026-11-20T10:01:00Z", "cwd": cwd, "sessionId": sid,
-              "message": {"id": "m-" + task, "model": "opus-test", "role": "assistant", "content": [tool],
+              "message": {"id": "m-" + task, "model": "opus-test", "role": "assistant", "content": tools,
                           "usage": {"input_tokens": 1, "cache_read_input_tokens": 0,
                                     "cache_creation_input_tokens": 0, "output_tokens": 1}}}]
     if kind == "other":  # a search tool with the phrase as its pattern, too
@@ -444,10 +450,11 @@ def codex(task, dispatched, kind, text):
     if dispatched:
         body.append(cx("2026-11-20T10:00:02Z", "response_item", {"type": "message", "role": "user",
                     "content": [{"type": "input_text", "text": MARK + "go"}]}))
-    if kind == "shell":
-        body.append(cx("2026-11-20T10:00:03Z", "event_msg", {"type": "item_completed", "item": {
-            "type": "CommandExecution", "id": "i1", "command": ["/bin/bash", "-lc", text], "cwd": "/v",
-            "exit_code": 0, "status": "completed", "source": "s", "aggregated_output": ""}}))
+    if kind != "other":
+        for n, script in enumerate(text if kind == "shell2" else (text,)):
+            body.append(cx("2026-11-20T10:00:03Z", "event_msg", {"type": "item_completed", "item": {
+                "type": "CommandExecution", "id": "i%d" % n, "command": ["/bin/bash", "-lc", script], "cwd": "/v",
+                "exit_code": 0, "status": "completed", "source": "s", "aggregated_output": ""}}))
     else:
         body.append(cx("2026-11-20T10:00:03Z", "response_item", {"type": "custom_tool_call", "name": "apply_patch",
                     "input": "*** Begin Patch\n+" + text}))
@@ -459,12 +466,14 @@ def codex(task, dispatched, kind, text):
 # ---- dsh: tool/call name bash, arguments a JSON string with command ----
 t0 = int(dt.datetime(2026, 11, 20, 10, tzinfo=dt.timezone.utc).timestamp() * 1000)
 def dsh(task, dispatched, kind, text):
-    args = {"command": text, "description": "d"} if kind == "shell" else {"file_path": "/v/x.md", "content": text}
+    calls = [("bash", {"command": t, "description": "d"}) for t in (text if kind == "shell2" else (text,))] \
+        if kind != "other" else [("write", {"file_path": "/v/x.md", "content": text})]
     lines = [{"type": "session", "version": 4, "id": task, "createdAt": t0, "cwd": "/v/dsh-" + task},
              {"type": "user/message", "seq": 1, "time": t0 + 1000, "data": {"role": "user",
-              "content": [{"type": "text", "text": (MARK if dispatched else "hi ") + "go"}]}},
-             {"type": "tool/call", "seq": 2, "time": t0 + 2000, "data": {"callId": "c",
-              "name": "bash" if kind == "shell" else "write", "arguments": json.dumps(args)}},
+              "content": [{"type": "text", "text": (MARK if dispatched else "hi ") + "go"}]}}]
+    lines += [{"type": "tool/call", "seq": 2, "time": t0 + 2000, "data": {"callId": "c%d" % n,
+               "name": name, "arguments": json.dumps(args)}} for n, (name, args) in enumerate(calls)]
+    lines += [
              {"type": "assistant/message", "seq": 3, "time": t0 + 3000, "data": {
               "message": {"role": "assistant", "content": [], "source": {"model": "dsh-model"}},
               "usage": {"inputTokens": 1, "outputTokens": 1, "cacheReadTokens": 0, "cacheWriteTokens": 0}}}]
@@ -546,366 +555,145 @@ roles() { # roles SOURCE "task role" ...
 }
 for src in claude codex dsh; do
   roles "$src" "launch orchestrator" "grep-worker worker" "help other" "cd-launch orchestrator" \
-    "non-shell other" "unbalanced other" "rev-comment worker" "rev-quoted-semi worker" \
-    "disp-launch worker" "disp-array worker" "array-only other" "array-run orchestrator" \
-    "func-only other" "func-called orchestrator"
+    "non-shell other" "unbalanced unknown" "rev-comment worker" "rev-quoted-semi worker" \
+    "disp-launch worker" "disp-array worker" "array-only unknown" "array-run unknown" \
+    "func-only unknown" "func-called unknown" "prefix-func unknown" "loop-var unknown" \
+    "plain-and-unclear orchestrator"
 done
-roles claude "env-launch orchestrator" "quoted-args other" "heredoc-body other" \
-  "heredoc-then-launch orchestrator" "continued-launch orchestrator" "comment-only other" "pipe-launch orchestrator"
+roles claude "env-launch orchestrator" "quoted-args other" "heredoc-body unknown" \
+  "heredoc-then-launch unknown" "continued-launch orchestrator" "comment-only other" "pipe-launch orchestrator"
 roles claude "var-launch orchestrator" "braced-var-launch orchestrator" "bare-var-launch orchestrator" \
   "other-var other" "var-help other" "var-grep other" "var-suffix other"
 grep -qi "shell variable" "$TMP/help.txt" && ok "help states the shell-variable launch rule" || bad "help: shell-variable launch rule not described"
 grep -qi "simple command" "$TMP/help.txt" && grep -qi "here-document" "$TMP/help.txt" && grep -qi "counter_decreases" "$TMP/help.txt" \
   && ok "help states the executed-launch rule and the per-model Codex split" || bad "help: role rule or Codex split not described"
 
-# ---- 12 Shell scanner table (runs_launch called directly) ------------------------------------
-# One check per row: (expected, name, script). expected is True when bash would execute the
-# Orca launch. Rows follow the rules in --help; the comments name the rule a row covers.
+# ---- 12 Launch reader table (launch_status called directly) -----------------------------------
+# One check per row: (expected, name, script). expected is "launch", "unclear" or None, per the
+# Launch rule in --help; the comments name the rule a row covers.
 cat > "$TMP/scan_rows.py" <<'EOF'
 L = "orca orchestration worker-start --agent codex"
+V = '"$ORCA_CLI_COMMAND" orchestration worker-start --agent codex'
 ROWS = [
-    # The re-review's two scripts and the three further defects.
-    (False, "comment holding a semicolon", "# Example only; " + L + "\nprintf ok"),
-    (False, "quoted semicolon argument", 'printf "%s\\n" ";" ' + L),
-    (True, "quoted << on an earlier line", 'echo "a << EOF"\n' + L),
-    (True, "launch as an if condition", "if " + L + "; then echo ok; fi"),
-    (False, "redirect target named orca", "echo hi > out.txt; cat < " + L),
-    # 1 quoting
-    (True, "single-quoted program", "'orca' orchestration worker-start"),
-    (True, "every word quoted", '"orca" "orchestration" \'worker-start\''),
-    (True, "adjacent quoted and plain parts", 'o"rc"a orch\'estr\'ation worker-start'),
-    (True, "backslash-escaped program", "\\orca orchestration worker-start"),
-    (False, "escaped double quote keeps the string open", 'echo "a \\" ; ' + L + '"'),
-    (True, "escaped backslash closes the string", 'echo "a \\\\"; ' + L),
-    (False, "ANSI-C string with an escaped quote", "echo $'it\\'s ; " + L + "'"),
-    (True, "ANSI-C string ends before the launch", "echo $'a\\\\'; " + L),
-    (False, "escaped semicolon", "echo hi\\; " + L),
-    (True, "backslash-newline inside a word", "orca orches\\\ntration worker-start"),
-    (True, "backslash-newline between words", "orca \\\n  orchestration \\\n  worker-start"),
-    # 2 unterminated quoting
-    (False, "unterminated double quote", L + ' --title "x'),
-    (False, "unterminated single quote", L + " --title 'x"),
-    (False, "unterminated ANSI-C string", L + " --title $'x"),
-    (False, "unterminated backtick", L + " --title `date"),
-    (False, "unterminated command substitution", L + " --title $(date"),
-    (False, "unterminated parameter expansion", L + " --title ${X:-a"),
-    # 3 comments
-    (False, "comment after a command on the same line", "ls # " + L),
-    (True, "comment line between two commands", "ls\n# do not run twice\n" + L),
-    (True, "comment after the launch", L + " # start it"),
-    (True, "a#b is one word", "echo a#b; " + L),
-    (False, "comment right after an operator", "echo x;# " + L),
-    (False, "comment swallows a later operator", "echo a #; " + L),
-    # 4 operators
-    (False, "quoted && argument", 'echo "&&" ' + L),
-    (False, "quoted | argument", 'echo "|" ' + L),
-    (False, "quoted ( argument", 'echo "(" ' + L),
-    (True, "after &&", "true && " + L),
-    (True, "after ||", "false || " + L),
-    (True, "after a background &", "sleep 1 & " + L),
-    (True, "pipe without spaces", "echo a|" + L),
-    (True, "inside ( ... )", "(" + L + ")"),
-    (True, "inside { ...; }", "{ " + L + "; }"),
-    # 5 redirections
-    (True, "2>&1 after the launch", L + " 2>&1"),
-    (True, ">/dev/null before the launch", ">/dev/null " + L),
-    (True, "redirects in the middle keep the arguments", "orca orchestration worker-start >/dev/null 2>&1 --agent codex"),
-    (True, "fd redirect before the program", "2>/dev/null " + L),
-    (True, "&> before the program", "&>/dev/null " + L),
-    (True, ">| after the launch", L + " >| out.log"),
-    (False, "output redirect target named orca", "echo > " + L),
-    (False, "fd input redirect target named orca", "cat 3< " + L),
-    (False, "&> target named orca", "echo hi &> " + L),
-    # 6 here-documents and here-strings
-    (False, "body of a quoted-delimiter here-document", "cat <<'EOF'\n" + L + "\nEOF"),
-    (True, "launch after a double-quoted-delimiter here-document", 'cat <<"EOF"\nx\nEOF\n' + L),
-    (False, "body of a <<- here-document", "cat <<-EOF\n\t" + L + "\n\tEOF\n"),
-    (True, "launch after a <<- here-document", "cat <<-EOF\n\tx\n\tEOF\n" + L),
-    (False, "here-document without its delimiter line", "cat <<EOF\n" + L),
-    (True, "<< inside a comment is text", "# cat <<EOF\n" + L),
-    (True, "launch on the here-document line", "cat <<EOF; " + L + "\nbody\nEOF"),
-    (True, "two here-documents, launch after both", "cat <<A <<B\na\nA\nb\nB\n" + L),
-    (False, "two here-documents, launch in the second body", "cat <<A <<B\nA\n" + L + "\nB"),
-    (False, "here-string argument named orca", "cat <<< " + L),
-    (True, "launch after a here-string", "cat <<< x; " + L),
-    # 7 command position
-    (True, "after then", "if true; then " + L + "; fi"),
-    (True, "after else", "if false; then :; else " + L + "; fi"),
-    (True, "after elif", "if false; then :; elif " + L + "; then :; fi"),
-    (True, "after do", "for i in 1; do " + L + "; done"),
-    (True, "after while", "while " + L + "; do break; done"),
-    (True, "after until", "until " + L + "; do :; done"),
-    (True, "after !", "! " + L),
-    (True, "after {", "{ " + L + "\n}"),
-    (True, "after time", "time " + L),
-    (True, "assignment after a reserved word", "if A=1 " + L + "; then :; fi"),
-    (True, "two assignments", "A=1 B='x y' " + L),
-    (False, "quoted reserved word is a program", '"if" ' + L),
-    (False, "reserved word as an argument", "echo if " + L),
-    (False, "quoted assignment is a program", '"A=1" ' + L),
-    (False, "! after an assignment is a program, as in bash", "A=1 ! " + L),
-    (False, "time after an assignment is a program, as in bash", "A=1 time " + L),
-    # 8 the launch words
-    (True, "orca-ide by path", "/usr/local/bin/orca-ide orchestration worker-start"),
-    (False, "another program name", "orcas orchestration worker-start"),
-    (True, "unquoted variable", "$ORCA_CLI_COMMAND orchestration worker-start"),
-    (True, "double-quoted braced variable with default", '"${ORCA_CLI:-orca}" orchestration worker-start'),
-    (False, "single-quoted variable is literal text", "'$ORCA_CLI_COMMAND' orchestration worker-start"),
-    (False, "--help", L + " --help"),
-    (False, "another subcommand", "orca orchestration worker-list"),
-    (False, "the subcommand words in one quoted word", 'orca orchestration "worker-start --agent x"'),
-    (False, "words in the wrong order", "orca worker-start orchestration"),
-    # 9 not followed by design
-    (False, "inside command substitution", 'echo "$(' + L + ')"'),
-    (False, "inside command substitution of an assignment", "x=$(" + L + ")"),
-    (False, "inside backticks", "echo `" + L + "`"),
-    (False, "inside process substitution", "cat <(" + L + ")"),
-    (False, "nested shell", "bash -c '" + L + "'"),
-    (False, "wrapper env", "env " + L),
-    (False, "wrapper sudo", "sudo " + L),
-    (False, "wrapper timeout", "timeout 5 " + L),
-    (False, "wrapper xargs", "echo | xargs " + L),
-    (False, "wrapper exec", "exec " + L),
-    (True, "operators inside a quoted $(...) argument", L + ' --title "$(date; echo x)"'),
-    (True, "operators inside an unquoted $(...) argument", L + " --title $(a && b | c)"),
-    (False, "semicolon inside $(...) does not end the outer command", "echo $(ls; ) " + L),
-    (True, "operators inside ${...}", L + ' --spec "${SPEC:-a;b}"'),
-    (False, "operators inside backticks", "echo `true; echo` " + L),
-    # Self-attack: mentions that bash does not execute (checked against bash with a stub orca).
-    (False, "attack: launch in a here-document inside $(...)", "git commit -m \"$(cat <<'EOF'\n" + L + "\nEOF\n)\""),
-    (False, "attack: echo of the launch", "echo " + L),
-    (False, "attack: printf to a file", "printf '%s\\n' '" + L + "' > notes.md"),
-    (False, "attack: here-document body with a substitution", "cat > f <<EOF\n$(date) " + L + "\nEOF"),
-    (False, "attack: grep with a here-string", 'grep -c "' + L + '" <<< "$LOG"'),
-    (False, "attack: colon builtin", ": " + L),
-    (False, "attack: comment holding &&", "true # && " + L),
-    (False, "attack: escaped semicolon word", "echo \\; " + L),
-    (False, "attack: alias definition", "alias o='" + L + "'"),
-    (False, "attack: newline inside double quotes", 'echo "a\n' + L + '"'),
-    (False, "attack: test expression", '[ "$x" = "' + L + '" ] && echo yes'),
-    (False, "attack: ANSI-C string holding a semicolon", "echo $'\\'; " + L + "\\''"),
-    (False, "attack: here-document with a pipe on its line", "cat <<EOF | sed s/a/b/\n" + L + "\nEOF"),
-    (False, "attack: quoted delimiter with a space", "cat <<'A B'\n" + L + "\nA B\nls"),
-    (False, "attack: backslash-quoted delimiter", "cat <<\\EOF\n" + L + "\nEOF"),
-    (False, "attack: inside a parameter default", "echo ${X:-" + L + "}"),
-    (False, "attack: shebang and comment", "#!/bin/bash\n# " + L),
-    (False, "attack: comment holding quotes", "echo 'x' # it's \"" + L + "\""),
-    (False, "attack: append to a log", "echo " + L + " >> log.md"),
-    (False, "attack: <<- delimiter indented with spaces is not the end", "cat <<-EOF\n\t" + L + "\n    EOF\n" + L + "\nEOF"),
-    (False, "attack: assignment of the launch text", "x='" + L + "'"),
-    (False, "attack: unbalanced quote inside a here-document body", "cat <<EOF\n\"\n" + L + "\nEOF"),
-    # Self-attack: unusual but valid executions (checked the same way).
-    (True, "attack: launch after a here-document in $(...) with an apostrophe", "git commit -m \"$(cat <<'EOF'\ndon't\nEOF\n)\"; " + L),
-    (True, "attack: comment with an apostrophe, launch next line", "ls # don't\n" + L),
-    (True, "attack: semicolon without spaces", "cd /tmp;" + L),
-    (True, "attack: tabs between words", "orca\torchestration\tworker-start"),
-    (True, "attack: assignment, quoted variable and a substitution argument", 'ORCA_X=1 "$ORCA_CLI_COMMAND" orchestration worker-start --spec "$(cat brief.md)"'),
-    (True, "attack: group with redirect and pipe", "{ " + L + "; } 2>&1 | tee log"),
-    (True, "attack: if !", "if ! " + L + "; then exit 1; fi"),
-    (True, "attack: time -p", "time -p " + L),
-    (True, "attack: nested quotes with ) inside $(...)", L + " --title \"$(printf '%s' \"a)b\")\""),
-    (True, "attack: after an assignment from $(...)", "out=$(date) && " + L),
-    (True, "attack: here-document with a redirect on its line", "cat <<EOF >brief.md\nhello; orca\nEOF\n" + L + " --spec brief.md"),
-    (True, "attack: quote-concatenated argument", L + " --title 'it'\"'\"'s'"),
-    (True, "attack: launch reading a here-document", L + " --spec - <<'EOF'\nbody\nEOF"),
-    (True, "attack: inside a while loop with input redirect", "while read x; do " + L + "; done < /dev/null\n" + L),
-    (True, "attack: escaped quotes outside quotes", L + ' --title \\"x\\"'),
-    (True, "attack: background launch", L + ' --spec "${SPEC}" &'),
-    (True, "attack: double-quoted absolute path", '"/opt/orca/bin/orca" orchestration worker-start'),
-    (True, "attack: piped into jq", "echo start; " + L + " | jq ."),
-    (True, "attack: after ||", "[ -f x ] || " + L),
-    (True, "attack: # inside a quoted argument", L + ' --title "a # b"'),
-    (True, "attack: here-document in $(...) inside the launch arguments", L + " --title \"$(cat <<'EOF'\nit's\nEOF\n)\""),
-    (True, "attack: comment inside $(...) with an apostrophe", L + " --title \"$(echo a # it's\n)\""),
-    (True, "attack: arithmetic shift is not a here-document", "echo $((1<<2))\n" + L),
-    (True, "attack: arithmetic shift inside an argument", L + ' --n "$((1 << 3))"\nls'),
-    (True, "attack: case pattern inside $(...)", L + " --title \"$(case x in x) echo a;; esac)\""),
-    # Correction cycle 3. B1: an array value is one assignment word, never commands.
-    (False, "array: plain assignment", "cmd=(" + L + ")"),
-    (False, "array: += assignment", "cmd+=(" + L + ")"),
-    (False, "array: indexed assignment", "cmd[1]=(" + L + ")"),
-    (False, "array: after declare", "declare -a cmd=(" + L + ")"),
-    (False, "array: after local", "local cmd=(" + L + ")"),
-    (False, "array: after export", "export cmd=(" + L + ")"),
-    (False, "array: after readonly", "readonly cmd=(" + L + ")"),
-    (False, "array: after typeset", "typeset cmd=(" + L + ")"),
-    (False, "array: multi-line", "cmd=(\n  orca\n  orchestration worker-start\n  --agent codex\n)"),
-    (False, "array: comment inside", "cmd=(orca # the CLI\n  orchestration worker-start)"),
-    (False, "array: quoted elements", "cmd=('orca' \"orchestration\" worker-start)"),
-    (False, "array: nested $(...) element", 'cmd=(' + L + ' --title "$(date; echo x)")'),
-    (False, "array: then printf (the review case)", "cmd=(" + L + ")\nprintf '%s\\n' \"${cmd[@]}\""),
-    (False, "array: then echo of its length", "cmd=(" + L + ")\necho \"${#cmd[@]}\""),
-    (False, "array: as a prefix assignment is temporary", "cmd=(" + L + ") true\n\"${cmd[@]}\""),
-    (False, "array: assigned in a subshell", "(cmd=(" + L + "))\n\"${cmd[@]}\""),
-    (False, "array: assigned in a pipeline", "cmd=(" + L + ") | true\n\"${cmd[@]}\""),
-    (False, "array: value outside an assignment is a syntax error", "echo cmd=(x); " + L),
-    (False, "array: value after a quoted declare is a syntax error", '"declare" cmd=(x); ' + L),
-    # B2: a remembered array run as the program.
-    (True, "array run: \"${cmd[@]}\"", "cmd=(" + L + ")\n\"${cmd[@]}\""),
-    (True, "array run: ${cmd[@]}", "cmd=(" + L + ")\n${cmd[@]}"),
-    (True, "array run: ${cmd[*]}", "cmd=(" + L + ")\n${cmd[*]}"),
-    (False, "array run: \"${cmd[*]}\" joins into one program word", "cmd=(" + L + ")\n\"${cmd[*]}\""),
-    (True, "array run: the remaining words follow the elements", "cmd=(orca orchestration)\n\"${cmd[@]}\" worker-start --agent codex"),
-    (True, "array run: built with +=", "cmd=(orca)\ncmd+=(orchestration worker-start)\n\"${cmd[@]}\""),
-    (True, "array run: multi-line with a comment", "cmd=(\n  orca # the CLI\n  orchestration worker-start\n)\n\"${cmd[@]}\" --agent codex"),
-    (True, "array run: quoted elements", "cmd=('orca' \"orchestration\" worker-start)\n\"${cmd[@]}\""),
-    (True, "array run: after declare -a", "declare -a cmd=(" + L + ")\n\"${cmd[@]}\""),
-    (True, "array run: after export", "export cmd=(" + L + ")\n\"${cmd[@]}\""),
-    (True, "array run: after an assignment word", "cmd=(" + L + ")\nA=1 \"${cmd[@]}\""),
-    (True, "array run: unquoted expansion splits an element", "cmd=(\"orca orchestration\" worker-start)\n${cmd[@]}"),
-    (False, "array run: quoted expansion keeps an element whole", "cmd=(\"orca orchestration\" worker-start)\n\"${cmd[@]}\""),
-    (True, "array run: an empty array leaves the next word as program", "cmd=()\n\"${cmd[@]}\" " + L),
-    (False, "array run: an element that looks like an assignment is the program", "cmd=(A=1 " + L + ")\n\"${cmd[@]}\""),
-    (False, "array run: reassigned to another command", "cmd=(" + L + ")\ncmd=(echo hi)\n\"${cmd[@]}\""),
-    (False, "array run: element 0 changed", "cmd=(" + L + ")\ncmd[0]=echo\n\"${cmd[@]}\""),
-    (False, "array run: scalar assignment changes element 0", "cmd=(" + L + ")\ncmd=echo\n\"${cmd[@]}\""),
-    (False, "array run: unset", "cmd=(" + L + ")\nunset cmd\n\"${cmd[@]}\""),
-    (False, "array run: read into it", "cmd=(" + L + ")\nread -ra cmd <<< 'echo hi'\n\"${cmd[@]}\""),
-    (False, "array run: changed by arithmetic", "cmd=(" + L + ")\n(( cmd[0] = 1 ))\n\"${cmd[@]}\""),
-    (False, "array run: after eval", "cmd=(" + L + ")\neval 'cmd=(echo)'\n\"${cmd[@]}\""),
-    (False, "array run: never assigned", "\"${cmd[@]}\" orchestration worker-start"),
-    (False, "array run: indexed elements are not followed", "cmd=([0]=orca [1]=orchestration [2]=worker-start)\n\"${cmd[@]}\""),
-    (True, "array named like the Orca variable, run", "ORCA_CLI_COMMAND=(" + L + ")\n\"${ORCA_CLI_COMMAND[@]}\""),
-    (False, "array named like the Orca variable, printed", "ORCA_CLI_COMMAND=(" + L + ")\necho \"${ORCA_CLI_COMMAND[@]}\""),
-    (False, "array named like the Orca variable, then the variable as program", "ORCA_CLI_COMMAND=(echo)\n\"$ORCA_CLI_COMMAND\" orchestration worker-start"),
-    (True, "Orca variable assigned orca in the script", "ORCA_CLI_COMMAND=orca\n\"$ORCA_CLI_COMMAND\" orchestration worker-start"),
-    (False, "Orca variable assigned another program in the script", "ORCA_CLI_COMMAND=echo\n\"$ORCA_CLI_COMMAND\" orchestration worker-start"),
-    (False, "Orca variable with :+ is not the variable", "${ORCA_CLI_COMMAND:+echo} orchestration worker-start"),
-    (True, "array run: a function named by an element", "start() { " + L + "; }\ncmd=(start)\n\"${cmd[@]}\""),
-    (True, "array run: a global array set in a function", "set_cmd() { cmd=(" + L + "); }\nset_cmd\n\"${cmd[@]}\""),
-    (False, "array run: a local array of a function", "set_cmd() { local cmd=(" + L + "); }\nset_cmd\n\"${cmd[@]}\""),
-    (True, "array run: declare -g in a function", "set_cmd() { declare -g cmd=(" + L + "); }\nset_cmd\n\"${cmd[@]}\""),
-    (True, "array run: command skips the function that would change it", "cmd=(" + L + ")\nreset() { cmd=(echo); }\ncommand reset\n\"${cmd[@]}\""),
-    # B3: a function definition does not run its body; a call does.
-    (False, "function: { } body never called", "start() { " + L + "; }"),
-    (True, "function: { } body called", "start() { " + L + "; }\nstart"),
-    (False, "function: ( ) body never called", "start() ( " + L + " )"),
-    (True, "function: ( ) body called", "start() ( " + L + " )\nstart"),
-    (False, "function keyword: { } body never called", "function start { " + L + "; }"),
-    (True, "function keyword: { } body called", "function start { " + L + "; }; start"),
-    (False, "function keyword with (): ( ) body never called", "function start() ( " + L + " )"),
-    (True, "function keyword with (): ( ) body called", "function start() ( " + L + " ); start"),
-    (False, "function keyword: ( ) body without () never called", "function start (" + L + ")"),
-    (False, "function: called before its definition", "start\nstart() { " + L + "; }"),
-    (True, "function: calling another", "a() { b; }\nb() { " + L + "; }\na"),
-    (False, "function: calling another, never called", "a() { b; }\nb() { " + L + "; }"),
-    (True, "function: recursive", "a() { " + L + "; a; }\na"),
-    (False, "function: recursive without a launch", "a() { b; }\nb() { a; }\na"),
-    (False, "function: defined inside another, outer never called", "outer() { inner() { " + L + "; }; }\ninner"),
-    (False, "function: defined inside another, inner never called", "outer() { inner() { " + L + "; }; }\nouter"),
-    (True, "function: defined inside another, both called", "outer() { inner() { " + L + "; }; }\nouter\ninner"),
-    (False, "function: if body never called", "f() if true; then " + L + "; fi"),
-    (True, "function: if body called", "f() if true; then " + L + "; fi\nf"),
-    (False, "function: body on the next line never called", "f()\n{\n  " + L + "\n}"),
-    (True, "function: body with a redirect, called", "f() { " + L + "; } > /dev/null\nf"),
-    (True, "function: called in a pipeline", "f() { " + L + "; }\nf | cat"),
-    (True, "function: called by a quoted name", "f() { " + L + "; }\n\"f\""),
-    (False, "function: named orca shadows the CLI", "orca() { echo stub; }\n" + L),
-    (False, "function: unset before the call", "f() { " + L + "; }\nunset -f f\nf"),
-    (False, "function: redefined before the call", "f() { " + L + "; }\nf() { :; }\nf"),
-    (False, "function: defined in a subshell", "( f() { " + L + "; } )\nf"),
-    (False, "function: defined in a pipeline", "f() { " + L + "; } | cat\nf"),
-    (False, "function: defined after an assignment is a syntax error", "x=1 f() { :; }; " + L),
-    (False, "function: quoted name is not defined", "\"f\"() { " + L + "; }\nf"),
-    (False, "function: case pattern ) inside a ( ) body", "f() ( case x in x) echo;; esac; " + L + " )"),
-    (True, "function: case pattern ) inside a ( ) body, called", "f() ( case x in x) echo;; esac; " + L + " )\nf"),
-    # Self-attack over the Bash grammar: launch words present but not run, then run.
-    (False, "grammar: pipeline element prints it", "echo " + L + " | cat"),
-    (True, "grammar: |& pipeline", L + " |& cat"),
-    (True, "grammar: && list, not evaluated", "false && " + L),
-    (False, "grammar: for word list", "for w in " + L + "; do echo \"$w\"; done"),
-    (True, "grammar: for body", "for w in a; do " + L + "; done"),
-    (True, "grammar: arithmetic for", "for ((i = 0; i < 1; i++)); do " + L + "; done"),
-    (False, "grammar: arithmetic for prints it", "for ((i = 0; i < 1; i++)) do echo \"" + L + "\"; done"),
-    (True, "grammar: for with a { } body", "for w in a; { " + L + "; }"),
-    (False, "grammar: select word list", "select w in " + L + "; do break; done < /dev/null"),
-    (True, "grammar: select body", "select w in a; do " + L + "; break; done < /dev/null"),
-    (False, "grammar: case subject and patterns", "case $x in orca|orchestration|worker-start) echo hit;; esac"),
-    (True, "grammar: case item", "case x in x) " + L + ";; esac"),
-    (True, "grammar: case item with ( pattern", "case x in (x|y) " + L + ";; esac"),
-    (True, "grammar: case item after ;;&", "case x in a) echo;;& *) " + L + ";; esac"),
-    (True, "grammar: case on several lines", "case x in\n  a)\n    echo a\n    ;;\n  *)\n    " + L + "\n    ;;\nesac"),
-    (True, "grammar: case inside a subshell", "( case x in x) echo;; esac; " + L + " )"),
-    (False, "grammar: if condition prints it", "if echo " + L + "; then :; fi"),
-    (True, "grammar: if branch, not evaluated", "if false; then " + L + "; fi"),
-    (False, "grammar: while condition prints it", "while echo " + L + "; do break; done"),
-    (True, "grammar: while body, not evaluated", "while false; do " + L + "; done"),
-    (False, "grammar: [[ ]] string", "[[ -n \"" + L + "\" ]] && echo yes"),
-    (False, "grammar: [[ ]] with && and a regex", "[[ a && x =~ (orca|y) ]] && echo yes"),
-    (True, "grammar: launch after [[ ]] on several lines", "[[ a &&\n  b ]]\n" + L),
-    (False, "grammar: (( )) holding the words", "(( orca + orchestration + worker ))"),
-    (True, "grammar: launch after (( ))", "(( 1 )) && " + L),
-    (True, "grammar: (( )) shift is not a here-document", "(( x = 1 << 2 ))\n" + L),
-    (True, "grammar: (( that is a nested subshell", "((" + L + ") )"),
-    (False, "grammar: { } group prints it", "{ echo " + L + "; }"),
-    (True, "grammar: { } groups nested without ;", "{ { true; } }; " + L),
-    (True, "grammar: if condition is a group", "if { true; } then " + L + "; fi"),
-    (True, "grammar: ! { }", "! { " + L + "; }"),
-    (True, "grammar: time { }", "time { " + L + "; }"),
-    (False, "grammar: coproc is a wrapper", "coproc " + L),
-    (False, "grammar: coproc group is a wrapper", "coproc NAME { " + L + "; }"),
-    (False, "grammar: a stray fi is a syntax error", "fi\n" + L),
-    (False, "grammar: ;; outside case is a syntax error", "echo a;; " + L),
-    (False, "grammar: in at command start is a syntax error", "in x; " + L),
-    (False, "grammar: empty group is a syntax error", "{ }; " + L),
-    (True, "grammar: exit does not stop the static reading", "exit 0\n" + L),
-    (False, "grammar: set -n stops execution", "set -n\n" + L),
-    (False, "grammar: aliases may rename the program", "shopt -s expand_aliases\nalias orca=echo\n" + L),
-    (True, "grammar: += assignment word before the program", "A+=1 " + L),
-    (True, "grammar: indexed assignment word before the program", "a[0]=x " + L),
-    # Further self-attack after the first implementation.
-    (False, "array run: unquoted, with IFS changed", "cmd=(" + L + ")\nIFS=o\n${cmd[@]}"),
-    (False, "function running its arguments is not followed", 'run() { "$@"; }\nrun ' + L),
-    (False, "function: here-document in the body", "f() {\n  cat <<EOF\n" + L + "\nEOF\n}\nf"),
-    (True, "function: defined in an if branch, called", "if true; then f() { " + L + "; }; fi\nf"),
-    (True, "function: defined after &&, called", "true && f() { " + L + "; }\nf"),
-    (False, "function: comment holding } inside the body", "f() { # }\n  " + L + "\n}"),
-    (False, "function: declare -f prints it", "f() { " + L + "; }\ndeclare -f f"),
-    (True, "function: name with a hyphen", "start-worker() { " + L + "; }\nstart-worker"),
-    (True, "function keyword: body on later lines", "function f\n{\n  " + L + "\n}\nf"),
-    (False, "function keyword shadows the CLI", "function orca { :; }\n" + L),
-    (True, "array run: in a subshell", "cmd=(" + L + ")\n( \"${cmd[@]}\" )"),
-    (True, "array run: background call to a function does not change it", "cmd=(" + L + ")\nf() { cmd=(echo); }\nf &\n\"${cmd[@]}\""),
-    (False, "array run: nameref may change it", "cmd=(" + L + ")\ndeclare -n r=cmd\nr=(echo)\n\"${cmd[@]}\""),
-    (False, "array run: printf -v", "cmd=(" + L + ")\nprintf -v cmd '%s' echo\n\"${cmd[@]}\""),
-    (False, "array run: let", "cmd=(" + L + ")\nlet cmd[0]=1\n\"${cmd[@]}\""),
-    (False, "array run: unset of one element", "cmd=(" + L + ")\nunset 'cmd[0]'\n\"${cmd[@]}\""),
-    (False, "array run: arithmetic expansion assigns", "cmd=(" + L + ")\n: $((cmd[0]=1))\n\"${cmd[@]}\""),
-    (False, "array run: here-document body assigns", "cmd=(" + L + ")\ncat <<EOF\n$((cmd[0]=1))\nEOF\n\"${cmd[@]}\""),
-    (False, "array run: --help among the elements", "cmd=(" + L + " --help)\n\"${cmd[@]}\""),
-    (True, "array run: copied into another array", "a=(" + L + ")\nb=(\"${a[@]}\")\n\"${b[@]}\""),
-    (False, "grammar: trap is not followed", "trap '" + L + "' EXIT"),
-    (True, "group: function defined in { } without ; before }", "{ f() { " + L + "; } }\nf"),
-    (False, "case: launch words as a pattern with escaped blanks", "case x in orca\\ orchestration\\ worker-start) ;; esac"),
-    (True, "case: function defined in an item, called", "case x in x) f() { " + L + "; };; esac\nf"),
-    (False, "set -o noexec", "set -o noexec\n" + L),
-    (True, "set -e does not stop the reading", "set -euo pipefail\n" + L),
-    (True, "exec with only redirects", "exec 3>&1\n" + L),
-    (True, "local at top level still assigns", "local cmd=(" + L + ") 2>/dev/null\n\"${cmd[@]}\""),
-    (True, "Orca variable assigned empty, default orca", "ORCA_CLI_COMMAND=\n\"${ORCA_CLI_COMMAND:-orca}\" orchestration worker-start"),
-    (False, "array run: an element holding a known variable", 'ORCA=echo\ncmd=("$ORCA" orchestration worker-start)\n"${cmd[@]}"'),
-    (True, "array run: an element holding a known orca variable", 'ORCA=orca\ncmd=("$ORCA" orchestration worker-start)\n"${cmd[@]}"'),
+    # Plain launches.
+    ("launch", "plain launch", L),
+    ("launch", "launch after cd &&", "cd dir && " + L),
+    ("launch", "launch in a pipeline", "true | " + L + " --json"),
+    ("launch", "background launch", L + " &"),
+    ("launch", "launch after ||", "false || " + L),
+    ("launch", "launch on the second line", "ls\n" + L),
+    ("launch", "prefix assignment before the program", "X=1 " + L),
+    ("launch", "path to orca-dev", "/opt/bin/orca-dev orchestration worker-start"),
+    ("launch", "orca-ide", "orca-ide orchestration worker-start"),
+    ("launch", "quoted program word", '"orca" orchestration worker-start'),
+    ("launch", "backslash-newline inside the launch", "orca orchestration \\\n  worker-start"),
+    ("launch", "redirections after the launch", L + " >/dev/null 2>&1"),
+    ("launch", "redirection before the launch", ">/dev/null " + L),
+    ("launch", "fd redirection before the launch", "2>/dev/null " + L),
+    ("launch", "quoted arguments with operators", L + ' --spec "a; b | c" --title \'x && y\''),
+    ("launch", "comment after the launch", L + " # start it"),
+    ("launch", "comment with an apostrophe, launch next line", "ls # don't\n" + L),
+    ("launch", "a#b is a word, not a comment", "echo a#b; " + L),
+    ("launch", "Orca variable in double quotes", V),
+    ("launch", "Orca variable unquoted", "$ORCA_CLI_COMMAND orchestration worker-start"),
+    ("launch", "braced Orca variable", '"${ORCA_CLI_COMMAND}" orchestration worker-start'),
+    ("launch", "braced Orca variable, default orca", '"${ORCA_CLI_COMMAND:-orca}" orchestration worker-start'),
+    ("launch", "braced Orca variable, empty default", '"${ORCA_CLI_COMMAND:-}" orchestration worker-start'),
+    ("launch", "braced Orca variable, default a path to orca", '"${ORCA_CLI_COMMAND:-/usr/bin/orca}" orchestration worker-start'),
+    (None, "worker-start spelled with a quote inside the word", 'orca orchestration worker"-"start'),
+    ("launch", "lower-case orca variable", "$orca_bin orchestration worker-start"),
+    ("launch", "an unrelated assignment before a variable launch", "x=1; " + V),
+    ("launch", "declare after a literal launch", L + "; declare x=1"),
+    ("launch", "set -euo pipefail before the launch", "set -euo pipefail; " + L),
+    # Mentions: not a launch.
+    (None, "no worker-start at all", "ls -la"),
+    (None, "echo of the launch", "echo " + L),
+    (None, "rg for the launch words", 'rg -n "orchestration worker-start" docs'),
+    (None, "launch words in a commit message", 'git commit -m "' + L + '"'),
+    (None, "single-quoted launch text as an assignment", "x='" + L + "'"),
+    (None, "comment holding the launch", "# " + L + "\nls"),
+    (None, "comment holding a semicolon", "# Example only; " + L + "\nprintf ok"),
+    (None, "quoted semicolon argument", 'printf "%s\\n" ";" ' + L),
+    (None, "--help", L + " --help"),
+    (None, "another subcommand", "orca orchestration worker-list"),
+    (None, "single-quoted variable is a literal program", "'$ORCA_CLI_COMMAND' orchestration worker-start"),
+    (None, "variable with another name", '"$EDITOR" orchestration worker-start'),
+    (None, "variable only part of the program word", '"$ORCA_HOME/bin/tool" orchestration worker-start'),
+    (None, "program named like orca", "orcax orchestration worker-start"),
+    # Unclear: syntax the reader does not follow.
+    ("unclear", "unterminated double quote", L + ' --title "x'),
+    ("unclear", "unterminated single quote", L + " --title 'x"),
+    ("unclear", "command substitution", 'x="$(' + L + ')"'),
+    ("unclear", "backticks", "x=`" + L + "`"),
+    ("unclear", "here-document holding the launch", "cat > b.sh <<'EOF'\n" + L + "\nEOF"),
+    ("unclear", "here-document, then a launch", "cat <<EOF\nx\nEOF\n" + L),
+    ("unclear", "here-string", L + " <<< x"),
+    ("unclear", "process substitution", "diff <(" + L + ") x"),
+    ("unclear", "ANSI-C quote", "echo $'a'; " + L),
+    ("unclear", "subshell", "(" + L + ")"),
+    ("unclear", "array value", "cmd=(" + L + ")\n\"${cmd[@]}\""),
+    ("unclear", "array value, printed only", "cmd=(" + L + ")\nprintf '%s\\n' \"${cmd[@]}\""),
+    ("unclear", "function defined only", "start() { " + L + "; }"),
+    ("unclear", "function keyword", "function start { " + L + "; }\nstart"),
+    ("unclear", "arithmetic", "(( 1 )) && " + L),
+    ("unclear", "if", "if true; then " + L + "; fi"),
+    ("unclear", "for loop", "for i in 1; do " + L + "; done"),
+    ("unclear", "while loop", "while false; do " + L + "; done"),
+    ("unclear", "case", "case x in x) " + L + " ;; esac"),
+    ("unclear", "brace group", "{ " + L + "; }"),
+    ("unclear", "[[ ]]", "[[ -n x ]] && " + L),
+    ("unclear", "negation", "! " + L),
+    ("unclear", "time", "time " + L),
+    ("unclear", "eval", "eval '" + L + "'"),
+    ("unclear", "source before a launch", ". ./env.sh; " + L),
+    ("unclear", "alias before a launch", "alias orca=echo; " + L),
+    ("unclear", "exec", "exec " + L),
+    ("unclear", "command builtin", "command " + L),
+    ("unclear", "set -n", "set -n; " + L),
+    ("unclear", "set -o noexec", "set -o noexec; " + L),
+    ("unclear", "shopt expand_aliases", "shopt -s expand_aliases; " + L),
+    ("unclear", "env wrapper", "env X=1 " + L),
+    ("unclear", "timeout wrapper", "timeout 60 " + L),
+    ("unclear", "sudo wrapper", "sudo -u x " + L),
+    ("unclear", "nested shell", "bash -c '" + L + "'"),
+    ("unclear", "case terminator operator", "x ;; " + L),
+    # Unclear: the script may set the variable the launch runs (the last review's blocker).
+    ("unclear", "function with a prefix assignment", 'f() { "$ORCA" orchestration worker-start; }\nORCA=echo f'),
+    ("unclear", "loop variable", 'for ORCA in echo; do "$ORCA" orchestration worker-start; done'),
+    ("unclear", "prefix assignment to the variable", 'ORCA=echo "$ORCA" orchestration worker-start'),
+    ("unclear", "earlier assignment to the variable", 'ORCA_CLI_COMMAND=echo\n' + V),
+    ("unclear", "export of the variable", 'export ORCA_CLI_COMMAND=echo; ' + V),
+    ("unclear", "read into the variable", 'read ORCA_CLI_COMMAND < f; ' + V),
+    ("unclear", "printf -v into the variable", 'printf -v ORCA_CLI_COMMAND echo; ' + V),
+    ("unclear", "nameref to the variable", 'declare -n r=ORCA_CLI_COMMAND; r=echo; ' + V),
+    ("unclear", "declare of another name", 'declare -n r=x; ' + V),
+    ("unclear", "unset of the variable", 'unset ORCA_CLI_COMMAND; ' + V),
+    ("unclear", "variable default another program", '"${ORCA_CLI_COMMAND:-echo}" orchestration worker-start'),
+    ("unclear", "variable named again in the launch", V + ' --title "$ORCA_CLI_COMMAND"'),
 ]
 EOF
 SCAN='import sys
 sys.path[:0] = [sys.argv[1], sys.argv[2]]
 import token_ledger, scan_rows
 for expected, name, script in scan_rows.ROWS:
-    got = token_ledger.runs_launch(script)
-    print(("ok   " if got is expected else "FAIL ") + "scanner: " + name
-          + ("" if got is expected else " (expected %s, got %s)" % (expected, got)))'
-"$PY" -I -c "$SCAN" "$ROOT/tools" "$TMP" >"$TMP/scan.out" 2>&1 || bad "scanner table: import or run failed"
+    got = token_ledger.launch_status(script)
+    print(("ok   " if got == expected else "FAIL ") + "reader: " + name
+          + ("" if got == expected else " (expected %s, got %s)" % (expected, got)))'
+"$PY" -I -c "$SCAN" "$ROOT/tools" "$TMP" >"$TMP/scan.out" 2>&1 || bad "reader table: import or run failed"
 cat "$TMP/scan.out"
 grep -q '^FAIL' "$TMP/scan.out" && fail=1
-[ "$(grep -c '^ok   scanner: ' "$TMP/scan.out")" -ge 270 ] || bad "scanner table: fewer rows passed than expected"
-grep -qi "command substitution" "$TMP/help.txt" && grep -qi "wrapper" "$TMP/help.txt" && grep -qi "comment" "$TMP/help.txt" \
-  && ok "help states the scanner rules and its limits" || bad "help: scanner rules or limits not described"
-grep -qi "structural evidence" "$TMP/help.txt" && grep -qi "dispatched worker that starts workers of its own is a" "$TMP/help.txt" \
+rows=$(grep -cE '^    \(("launch"|"unclear"|None),' "$TMP/scan_rows.py")
+[ "$(grep -c '^ok   reader: ' "$TMP/scan.out")" -eq "$rows" ] || bad "reader table: not every row passed"
+# The roles in the summary: an unknown session has its own share.
+chk "summary: the unknown role has its own share" "$TMP/fx2.json" \
+  'd["summary"]["token_share_pct"]["all"]["total"]["unknown"] > 0'
+grep -qi "plain simple commands" "$TMP/help.txt" && grep -qi "unclear (role unknown)" "$TMP/help.txt" \
+  && grep -qi "comment" "$TMP/help.txt" && ok "help states the reader rules" || bad "help: reader rules not described"
+grep -qi "structural evidence" "$TMP/help.txt" && grep -qi "dispatched worker" "$TMP/help.txt" \
+  && grep -qi "unknown = a shell call named the launch" "$TMP/help.txt" \
   && ok "help states the role order and its reason" || bad "help: role order or its reason not described"
-grep -qi "array value" "$TMP/help.txt" && grep -qi "define a function" "$TMP/help.txt" \
-  && ok "help states the array and function rules" || bad "help: array or function rule not described"
-grep -qi "the launch test is static" "$TMP/help.txt" && grep -qi "control flow" "$TMP/help.txt" \
-  && grep -qi "never an invented one" "$TMP/help.txt" && grep -qi "coproc, nohup" "$TMP/help.txt" \
+grep -qi "the launch test is static" "$TMP/help.txt" && grep -qi "never counted as orchestrator" "$TMP/help.txt" \
+  && grep -qi "may set the variable itself" "$TMP/help.txt" \
   && ok "help states the static limits" || bad "help: static limits not described"
 
 exit $fail
