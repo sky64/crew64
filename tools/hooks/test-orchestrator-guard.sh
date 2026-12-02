@@ -181,6 +181,36 @@ run 2 "$M" Bash   '{"command":"git -c core.sshCommand=x fetch origin"}'      # c
 run 2 "$M" Bash   '{"command":"git --git-dir=/tmp/x fetch origin"}'          # another repository
 run 2 "$M" Bash   '{"command":"git fetch origin > out.txt"}'                  # redirect still denied
 run 2 "$M" Bash   '{"command":"git pull --ff-only"}'                          # pull moves the working tree
+run 2 "$M" Bash   '{"command":"git fetch --prune-tags origin"}'               # deletes local tags (Codex, PR 52)
+run 2 "$M" Bash   '{"command":"git fetch -P origin"}'
+# Codex review of PR 52, P1: the remote's configured refspecs decide where a
+# fetch writes, so the hook reads the effective remote.*.fetch / .mirror config.
+git init -q --bare "$TMP/upstream.git"
+git -C "$M" push -q "$TMP/upstream.git" HEAD:refs/heads/main 2>/dev/null
+git -C "$M" remote add origin "$TMP/upstream.git"
+run 0 "$M" Bash   '{"command":"git fetch origin"}'                            # default refspec: refs/remotes/origin/*
+run 2 "$M" Bash   '{"command":"cd /tmp && git fetch origin"}'                 # after cd, cwd's config does not apply
+before="$(git -C "$M" for-each-ref refs/heads)"
+printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":"git fetch --prune origin"}}' "$M" | ORCHESTRATOR_GUARD= python3 -I "$HOOK" 2>/dev/null \
+  && git -C "$M" fetch -q --prune origin && [ "$(git -C "$M" for-each-ref refs/heads)" = "$before" ] && git -C "$M" rev-parse -q --verify refs/remotes/origin/main >/dev/null \
+  && echo "ok   an allowed fetch, executed, changes no local branch" || { echo "FAIL executed fetch changed local branches or was denied"; fail=1; }
+git -C "$M" branch -q target
+git -C "$M" config --add remote.origin.fetch '+refs/heads/main:refs/heads/target'
+run 2 "$M" Bash   '{"command":"git fetch origin"}'                            # configured mapping into refs/heads
+run 2 "$M" Bash   '{"command":"git fetch origin main"}'
+run 2 "$M" Bash   '{"command":"git fetch --all"}'
+run 2 "$M" Bash   '{"command":"git fetch"}'
+git -C "$M" config --unset remote.origin.fetch 'refs/heads/target'
+git -C "$M" remote add other "$TMP/upstream.git"; git -C "$M" config remote.other.mirror true
+run 2 "$M" Bash   '{"command":"git fetch origin"}'                            # any mirror remote denies
+git -C "$M" remote remove other
+git -C "$M" config --add remote.origin.fetch '^refs/heads/skip'
+run 0 "$M" Bash   '{"command":"git fetch origin"}'                            # a negative refspec writes nothing
+git -C "$M" config --unset remote.origin.fetch '\^refs/heads/skip'
+git -C "$M" config --add remote.origin.fetch 'refs/tags/*:refs/tags/*'
+run 2 "$M" Bash   '{"command":"git fetch origin"}'                            # tags mapping writes local refs
+git -C "$M" config --unset remote.origin.fetch 'refs/tags'
+git -C "$M" remote remove origin; git -C "$M" branch -q -D target
 run 2 "$M" Bash   '{"command":"echo a\ngit stash push -m x"}'
 run 2 "$M" Bash   '{"command":"git tag v1"}'
 run 2 "$M" Bash   '{"command":"git branch -d wt"}'
