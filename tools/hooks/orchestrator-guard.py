@@ -331,13 +331,15 @@ GIT_READ_VERBS = {
 # orchestrator may keep its view of origin current. Only these options, and
 # operands that are remote or ref names: no refspec (":"), no forced update
 # ("+"), no option that runs a command or rewrites the ref map. The only global
-# options allowed before it are -C and --no-pager, so no -c config override.
+# option allowed before it is --no-pager: no -c config override, and no -C,
+# which would run the fetch with another repository's config (a prepared
+# repository could name a program in core.sshCommand or a remote URL).
 GIT_FETCH_FLAGS = {
     "--prune", "-p", "--prune-tags", "-P", "--tags", "-t", "--no-tags", "-n",
     "--all", "--multiple", "--quiet", "-q", "--verbose", "-v", "--dry-run",
     "--progress", "--no-progress", "--jobs", "-j",
 }
-GIT_FETCH_GLOBALS = {"-C", "--no-pager"}
+GIT_FETCH_GLOBALS = {"--no-pager"}
 GIT_CONFIG_READ = {
     "--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin",
     "--show-scope", "--get-color", "--get-colorbool",
@@ -520,7 +522,7 @@ def git_fetch_reason(argv, args):
         globals_.append(argv[i])
         i += 2 if argv[i] in GIT_GLOBAL_WITH_VALUE else 1
     if any(option_name(g) not in GIT_FETCH_GLOBALS for g in globals_):
-        return "git fetch after a global option other than -C or --no-pager"
+        return "git fetch after a global option other than --no-pager"
     for a in args:
         if a.startswith("-"):
             if a == "--" or option_name(a) not in GIT_FETCH_FLAGS:

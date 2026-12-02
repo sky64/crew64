@@ -166,7 +166,9 @@ run 0 "$M" Bash   '{"command":"git fetch origin"}'
 run 0 "$M" Bash   '{"command":"git fetch --prune origin"}'
 run 0 "$M" Bash   '{"command":"git fetch -q --all --tags"}'
 run 0 "$M" Bash   '{"command":"git fetch origin main"}'
-run 0 "$M" Bash   '{"command":"git -C . fetch origin"}'
+run 0 "$M" Bash   '{"command":"git --no-pager fetch origin"}'
+run 2 "$M" Bash   '{"command":"git -C /tmp/other fetch origin"}'           # another repository's config
+run 2 "$M" Bash   '{"command":"git -C . fetch origin"}'                     # -C is never allowed for fetch
 run 0 "$M" Bash   '{"command":"git fetch origin && git log --oneline -1 origin/main"}'
 run 2 "$M" Bash   '{"command":"git fetch origin main:main"}'                  # refspec writes a local branch
 run 2 "$M" Bash   '{"command":"git fetch origin +refs/heads/*:refs/heads/*"}' # forced refspec
