@@ -297,7 +297,7 @@ def memory_target(target, home=None) -> bool:
 GIT_DENY = {
     "commit", "add", "apply", "am", "cherry-pick", "merge", "rebase", "reset",
     "checkout", "switch", "restore", "rm", "mv", "push", "clean",
-    "filter-branch", "pull", "notes", "replace", "update-ref",
+    "filter-branch", "fetch", "pull", "notes", "replace", "update-ref",
     "symbolic-ref",
 }
 # Read-only subcommands allowed with any arguments. Everything not listed
@@ -326,25 +326,6 @@ GIT_READ_VERBS = {
     "worktree": ({"list"}, {"--porcelain", "-v", "--verbose"}, False),
     "submodule": ({"status"}, {"--recursive", "--cached"}, False),
 }
-# git fetch (live check 2026-12-01): a plain fetch updates only remote-tracking
-# refs and FETCH_HEAD, never the working tree or a local branch, so the
-# orchestrator may keep its view of origin current. Only these options, and
-# operands that are remote or ref names: no refspec (":"), no forced update
-# ("+"), no option that runs a command or rewrites the ref map. The only global
-# option allowed before it is --no-pager: no -c config override, and no -C,
-# which would run the fetch with another repository's config (a prepared
-# repository could name a program in core.sshCommand or a remote URL).
-GIT_FETCH_FLAGS = {
-    "--prune", "-p", "--tags", "-t", "--no-tags", "-n",
-    "--all", "--multiple", "--quiet", "-q", "--verbose", "-v", "--dry-run",
-    "--progress", "--no-progress", "--jobs", "-j",
-}
-GIT_FETCH_GLOBALS = {"--no-pager"}
-# --prune-tags is left out: it deletes local tags (Codex review of PR 52).
-# Where a fetch writes is decided by the remote's configured refspecs, not only
-# by argv, so fetch_config_reason reads them too (Codex review of PR 52, P1).
-FETCH_CONFIG_KEYS = r"^remote\..*\.(fetch|mirror)$"
-CHANGE_DIR = {"cd", "pushd", "popd"}
 GIT_CONFIG_READ = {
     "--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin",
     "--show-scope", "--get-color", "--get-colorbool",
@@ -520,64 +501,10 @@ def git_config_reason(args):
     return "git config write"
 
 
-def fetch_config_reason(cwd):
-    """Why the effective remote config of the repository at cwd lets a fetch
-    write outside refs/remotes/, or None. Every remote.<name>.fetch refspec
-    must have no destination (a negative or source-only refspec) or a
-    destination under refs/remotes/; any remote.<name>.mirror that is not
-    false denies. No cwd, or a config that cannot be read, denies."""
-    if not cwd:
-        return "git fetch without a known working directory"
-    try:
-        out = subprocess.run(
-            ["git", "-C", cwd, "config", "--get-regexp", FETCH_CONFIG_KEYS],
-            capture_output=True, text=True, timeout=5,
-        )
-    except Exception as exc:
-        return f"git fetch: cannot read the remote config ({exc!r})"
-    if out.returncode == 1 and not out.stdout.strip():
-        return None  # no remote has a fetch refspec or a mirror setting
-    if out.returncode != 0:
-        return "git fetch: cannot read the remote config"
-    for line in out.stdout.splitlines():
-        key, _, value = line.partition(" ")
-        value = value.strip()
-        if key.endswith(".mirror"):
-            if value.lower() not in ("false", "no", "off", "0"):
-                return f"git fetch with a mirror remote ({key})"
-            continue
-        spec = value[1:] if value.startswith("+") else value
-        if spec.startswith("^") or ":" not in spec:
-            continue
-        dst = spec.split(":", 1)[1]
-        if not dst.startswith("refs/remotes/"):
-            return f"git fetch: {key} writes {dst or 'an empty destination'}, outside refs/remotes/"
-    return None
-
-
-def git_fetch_reason(argv, args, cwd=None):
-    """Why a git fetch is not read-only, or None (see GIT_FETCH_FLAGS)."""
-    globals_, i = [], 1
-    while i < len(argv) and argv[i] != "fetch":
-        globals_.append(argv[i])
-        i += 2 if argv[i] in GIT_GLOBAL_WITH_VALUE else 1
-    if any(option_name(g) not in GIT_FETCH_GLOBALS for g in globals_):
-        return "git fetch after a global option other than --no-pager"
-    for a in args:
-        if a.startswith("-"):
-            if a == "--" or option_name(a) not in GIT_FETCH_FLAGS:
-                return f"git fetch with option {option_name(a)}"
-        elif ":" in a or a.startswith("+"):
-            return "git fetch with a refspec that writes a local ref"
-    return fetch_config_reason(cwd)
-
-
-def git_reason(argv, cwd=None):
+def git_reason(argv):
     sub, args = git_subcommand(argv)
     if sub is None or sub in GIT_ALLOW:
         return None
-    if sub == "fetch":
-        return git_fetch_reason(argv, args, cwd)
     if sub in GIT_DENY:
         return f"git {sub} mutates the repository"
     if sub in GIT_LISTING_FLAGS:
@@ -589,14 +516,14 @@ def git_reason(argv, cwd=None):
     return f"git {sub} is not in the read-only list"
 
 
-def segment_reason(argv, cwd=None):
+def segment_reason(argv):
     argv = strip_wrappers(argv)
     if not argv:
         return None
     name = os.path.basename(argv[0])
     rest = argv[1:]
     if name == "git":
-        return git_reason(argv, cwd)
+        return git_reason(argv)
     if name in WRITE_COMMANDS:
         return f"{name} writes files"
     if name in ("sed", "perl") and any(IN_PLACE_FLAG.match(a) for a in rest):
@@ -606,7 +533,7 @@ def segment_reason(argv, cwd=None):
     return None
 
 
-def bash_reason(cmd: str, cwd=None):
+def bash_reason(cmd: str):
     try:
         tokens = tokenize(cmd)
         if is_single_orca_cli(tokens):
@@ -617,12 +544,8 @@ def bash_reason(cmd: str, cwd=None):
     for pat in PYTHON_WRITE_PATTERNS:
         if re.search(pat, cmd):
             return f"matches write pattern: {pat}"
-    moved = False
     for argv in commands:
-        plain = strip_wrappers(argv)
-        if plain and os.path.basename(plain[0]) in CHANGE_DIR:
-            moved = True  # later commands run elsewhere: cwd's config no longer applies
-        reason = segment_reason(argv, None if moved else cwd)
+        reason = segment_reason(argv)
         if reason:
             return reason
     for target in targets:
@@ -778,7 +701,7 @@ def decide(payload) -> int:
     command = tool_input.get("command")
     if not isinstance(command, str):
         return deny("Bash tool call without a command string")
-    reason = bash_reason(command, cwd)
+    reason = bash_reason(command)
     if reason is None:
         return 0
     return deny(f"main checkout, {reason}")
