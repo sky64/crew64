@@ -37,12 +37,20 @@ PROGRAM_VARIABLE = re.compile(
 ORCA_VARIABLE_PART = "orca"  # e.g. ORCA_CLI_COMMAND, the variable this repository's scripts use
 LAUNCH_WORDS = ["orchestration", "worker-start"]
 LAUNCH_HINT = "worker-start"  # every launch names it; a script without it is never read
-HELP_FLAG = "--help"
-BLANKS = " \t\r"
+HELP_FLAGS = frozenset({"--help", "-h"})
+BLANKS = " \t"  # a carriage return is part of a word, as in bash
 NEWLINE = "\n"
 OPERATOR_CHARS = ";&|<>()"
 WORD_END = BLANKS + NEWLINE + OPERATOR_CHARS
 SEPARATORS = frozenset({";", "&", "&&", "||", "|", "|&"})
+CONTINUED_LISTS = frozenset({"&&", "||", "|", "|&"})  # a command must follow, after any newlines
+FD_NUMBER = re.compile(r"[0-9]+\Z", re.ASCII)
+# Unquoted characters with no special meaning in a word; anything else (globs, braces, tilde,
+# a carriage return, non-ASCII) makes a launch command unclear.
+SAFE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:=@%+,-")
+SIMPLE_EXPANSION = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})")
+SAFE_DEFAULT = re.compile(r"[A-Za-z0-9_./-]*\Z", re.ASCII)
+IFS_NAME = "IFS"
 REDIRECTS = frozenset({">", ">>", "<", ">&", "<&", "&>", "&>>", ">|", "<>"})
 DOUBLE_QUOTE_ESCAPES = '$`"\\'
 # Text that starts syntax the reader does not follow: command and process substitution,
@@ -62,7 +70,6 @@ WRAPPERS = frozenset({"env", "sudo", "doas", "timeout", "nohup", "xargs", "nice"
 # Builtins that can set a variable by a name given in a word (also indirectly, as with declare -n).
 BINDING_COMMANDS = frozenset({"declare", "typeset", "local", "export", "readonly", "read",
                               "mapfile", "readarray", "unset", "getopts", "printf", "let"})
-BINDING_MARK = object()  # stands for one of those commands in the list of other words
 # NAME=, NAME+= or NAME[subscript]= at the start of a word; group 1 is the name.
 ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?\+?=")
 NOEXEC_FLAG = re.compile(r"-[A-Za-z]*n[A-Za-z]*\Z")
@@ -100,19 +107,31 @@ arguments.command), and only when the script contains "worker-start". The
 reader does not run anything and does not follow shell structure: it reads
 plain simple commands only, and anything else makes the call unclear instead
 of guessing.
-  Words: single quotes, double quotes (a backslash escapes $ ` " and backslash) and
-  backslash escapes are honoured; backslash-newline joins lines; adjacent
-  quoted and plain parts are one word; "#" at the start of a word is a comment
-  to the end of the line ("a#b" is one word). Commands are separated by
-  ; & && | |& and newline; a redirection (> >> < >& <& &> &>> >| <> with an
-  optional fd number) and its target are dropped.
+  Words: single quotes, double quotes (a backslash escapes $ ` " and
+  backslash) and backslash escapes are honoured; backslash-newline joins
+  lines; adjacent quoted and plain parts are one word; "#" at the start of a
+  word is a comment to the end of the line ("a#b" is one word); only space and
+  tab separate words (a carriage return is part of a word, as in bash).
+  Commands are separated by ; & && | |& and newline, and a newline may follow
+  && || | |&; a redirection (> >> < >& <& &> &>> >| <> with an optional ASCII
+  fd number) takes the next word as its target. NAME=value words count as
+  assignments only when written with an unquoted, unescaped NAME= at the
+  start.
   Launch: after any NAME=value words, the program is orca, orca-ide or
   orca-dev by basename (written without $), or one shell variable whose name
   contains "orca" in any case ($ORCA_CLI_COMMAND, "${ORCA_CLI_COMMAND}", or
   ${ORCA_CLI_COMMAND:-orca} with an empty default or an Orca program, by
-  basename and without $, as the default), unquoted or in double quotes; its next words are "orchestration
-  worker-start"; and no word is --help.
-  Unclear (role unknown): the script has an unterminated quote; command or
+  basename and without $, as the default), unquoted or in double quotes; its
+  next words are "orchestration worker-start"; and no word is --help or -h.
+  Every other word of the launch command may hold, outside quotes, only ASCII
+  letters, digits and _ . / : = @ % + , - and expansions only of the form
+  $NAME or ${NAME} (quoted or not).
+  Unclear (role unknown): the script has an unterminated quote, a backslash
+  as its last character, an operator with no command before it, two
+  separators in a row, a list that ends after && || | |&, or a redirection
+  without a target; a launch command has another character outside quotes
+  (globs * ? [, braces, ~, a carriage return, non-ASCII) or another expansion
+  ($1, $@, ${NAME:-x} in an argument); command or
   process substitution ($( and backticks, <( >( ), a here-document or
   here-string (<<), an ANSI-C or locale quote ($' $"); a ( or ) (subshells,
   function definitions, arrays, arithmetic); another operator such as ;; ;&;
@@ -122,16 +141,22 @@ of guessing.
   enable builtin command, set -n or -o noexec, shopt expand_aliases); a
   wrapper program (env sudo doas timeout nohup xargs nice ionice setsid stdbuf
   watch parallel ssh, or a shell bash sh zsh dash ksh) whose words contain
-  "worker-start"; or, when the launch runs a variable, the variable's name in
-  any other word of the script, or any of declare typeset local export
-  readonly read mapfile readarray unset getopts printf let, since the script
-  may set the variable itself (also by a prefix assignment or a nameref).
+  "worker-start"; or, when the launch expands a variable (as its program or
+  in an argument), that variable's name in any other word of the script
+  (redirection targets and NAME=value words included), any of declare typeset
+  local export readonly read mapfile readarray unset getopts printf let, or an
+  expansion other than $NAME or ${NAME} anywhere (such as ${NAME:=value}),
+  since the script may set the variable itself (also by a prefix assignment or
+  a nameref); an unquoted expansion in the launch also counts IFS as such a
+  variable, since its value is split at IFS.
   Not a launch: the launch words as arguments of another program (echo, rg,
   git commit -m ...), in a comment, after a single-quoted '$ORCA', a variable
   with another name, a variable that is only part of the program word, or a
   call to another tool.
 Limits: the launch test is static. A plain launch counts even when an earlier
-command fails or exits first, and PATH is not resolved (./orca counts). A
+command fails or exits first, PATH is not resolved (./orca counts), and a
+function or alias named orca that the shell got from outside the script is
+not seen. A
 script is read only when its text contains "worker-start" as written, so a
 launch that spells it with quotes or a backslash inside the word is missed. A
 variable's value comes from outside the script and is not checked. A launch
@@ -243,52 +268,79 @@ def text_parts(content):
 # anything beyond plain simple commands makes a script that names the launch
 # "unclear". Every rule is stated in --help under "Launch rule".
 
-Word = collections.namedtuple("Word", "text raw")  # text: quotes removed; raw: as written
+Word = collections.namedtuple("Word", "text raw unsafe names")
+# text: quotes removed; raw: as written; unsafe: an unquoted character outside SAFE_CHARS or an
+# expansion other than $NAME / ${NAME}; names: the variables it expands.
 
 
 class Unreadable(Exception):
     """The script uses syntax the launch reader does not follow."""
 
 
-def read_quoted(s, i, quote):
-    """(text, index after the closing quote) for a quoted part whose body starts at i."""
-    if quote == "'":
-        end = s.find("'", i)
-        if end < 0:
-            raise Unreadable("unterminated single quote")
-        return s[i:end], end + 1
-    out = []
+def read_dollar(s, i):
+    """(name or None, index after) for the expansion whose $ is at i; None when not $NAME or ${NAME}."""
+    match = SIMPLE_EXPANSION.match(s, i)
+    if match is None:
+        return None, i + 1
+    return match.group(1) or match.group(2), match.end()
+
+
+def read_double(s, i, word):
+    """Index after the closing " of a double-quoted part whose body starts at i."""
     while i < len(s):
         c = s[i]
         if c == '"':
-            return "".join(out), i + 1
+            return i + 1
         if c == "\\" and i + 1 < len(s):
             nxt = s[i + 1]
             if nxt != "\n":
-                out.append(nxt if nxt in DOUBLE_QUOTE_ESCAPES else c + nxt)
+                word["text"].append(nxt if nxt in DOUBLE_QUOTE_ESCAPES else c + nxt)
             i += 2
-            continue
-        out.append(c)
-        i += 1
+        elif c == "$":
+            i = read_expansion(s, i, word)
+        else:
+            word["text"].append(c)
+            i += 1
     raise Unreadable("unterminated double quote")
+
+
+def read_expansion(s, i, word):
+    name, end = read_dollar(s, i)
+    if name is None:
+        word["unsafe"] = True
+    else:
+        word["names"].append(name)
+    word["text"].append(s[i:end] if name is not None else "$")
+    return end
 
 
 def read_word(s, i):
     """(Word, index after it) for the word starting at i."""
-    start, out = i, []
+    start = i
+    word = {"text": [], "unsafe": False, "names": []}
     while i < len(s) and s[i] not in WORD_END:
         c = s[i]
-        if c in "'\"":
-            text, i = read_quoted(s, i + 1, c)
-            out.append(text)
+        if c == "'":
+            end = s.find("'", i + 1)
+            if end < 0:
+                raise Unreadable("unterminated single quote")
+            word["text"].append(s[i + 1:end])
+            i = end + 1
+        elif c == '"':
+            i = read_double(s, i + 1, word)
         elif c == "\\":
-            if i + 1 < len(s) and s[i + 1] != "\n":
-                out.append(s[i + 1])
+            if i + 1 >= len(s):
+                raise Unreadable("backslash at the end of the script")
+            if s[i + 1] != "\n":
+                word["text"].append(s[i + 1])
             i += 2
+        elif c == "$":
+            i = read_expansion(s, i, word)
         else:
-            out.append(c)
+            word["unsafe"] = word["unsafe"] or c not in SAFE_CHARS
+            word["text"].append(c)
             i += 1
-    return Word("".join(out), s[start:i]), i
+    return Word("".join(word["text"]), s[start:i], word["unsafe"], tuple(word["names"])), i
 
 
 def read_operator(s, i):
@@ -323,27 +375,38 @@ def shell_tokens(s):
             tokens.append(op)
         else:
             word, i = read_word(s, i)
-            if word.raw.isdigit() and i < len(s) and s[i] in "<>":
+            if FD_NUMBER.match(word.raw) and i < len(s) and s[i] in "<>":
                 continue  # a file descriptor number of the redirection that follows
             tokens.append(word)
     return tokens
 
 
 def simple_commands(tokens):
-    """Split tokens into simple commands (lists of Words); redirections and targets dropped."""
-    commands, current, skip = [], [], False
+    """(words, redirection targets) per simple command; raises Unreadable on a malformed list."""
+    commands, words, targets = [], [], []
+    redirect = False  # the last token was a redirection operator, its target is due
+    need_command = False  # after && || | |& a command must follow (newlines may come first)
     for tok in tokens:
         if isinstance(tok, Word):
-            if not skip:
-                current.append(tok)
-            skip = False
+            (targets if redirect else words).append(tok)
+            redirect = need_command = False
+        elif redirect:
+            raise Unreadable("redirection without a target")
         elif tok in REDIRECTS:
-            skip = True
+            redirect = True
+        elif tok == NEWLINE and (need_command or not words and not targets):
+            continue
+        elif not words and not targets:
+            raise Unreadable("operator without a command")
         else:
-            commands.append(current)
-            current, skip = [], False
-    commands.append(current)
-    return [cmd for cmd in commands if cmd]
+            commands.append((words, targets))
+            words, targets = [], []
+            need_command = tok in CONTINUED_LISTS
+    if redirect or need_command:
+        raise Unreadable("the script ends inside a command")
+    if words or targets:
+        commands.append((words, targets))
+    return commands
 
 
 def program_variable(word):
@@ -357,7 +420,7 @@ def program_variable(word):
     name, default = match.group(1) or match.group(2), match.group(3)
     if ORCA_VARIABLE_PART not in name.lower():
         return None
-    if default and ("$" in default or os.path.basename(default) not in ORCA_PROGRAMS):
+    if default and (not SAFE_DEFAULT.match(default) or os.path.basename(default) not in ORCA_PROGRAMS):
         raise Unreadable("default program " + default)
     return name
 
@@ -374,44 +437,73 @@ def not_plain(texts):
     return os.path.basename(program) in WRAPPERS and any(LAUNCH_HINT in t for t in texts)
 
 
+def launch_names(cmd):
+    """The variables a launch command expands (its program variable included), or Unreadable
+    when one of its words holds an expansion or character the reader does not follow."""
+    name = program_variable(cmd[0])
+    if name is None and ("$" in cmd[0].raw or os.path.basename(cmd[0].text) not in ORCA_PROGRAMS):
+        return None
+    names = {name} if name is not None else set()
+    for word in cmd[0 if name is None else 1:]:
+        if word.unsafe:
+            raise Unreadable("expansion or pattern in the launch")
+        names.update(word.names)
+        if word.names and not word.raw.startswith('"'):
+            names.add(IFS_NAME)  # an unquoted expansion is split at IFS
+    if name is not None and not cmd[0].raw.startswith('"'):
+        names.add(IFS_NAME)
+    return names
+
+
+def may_assign(word):
+    """True for a word with an expansion other than $NAME or ${NAME}, such as ${NAME:=value}."""
+    return word.unsafe and "$" in word.raw
+
+
 def launch_status(script):
     """LAUNCH, UNCLEAR or None for a shell command string; see --help under Launch rule."""
     if not isinstance(script, str) or LAUNCH_HINT not in script:
         return None
     try:
-        commands = simple_commands(shell_tokens(script))
+        return read_launch(simple_commands(shell_tokens(script)))
     except Unreadable:
         return UNCLEAR
-    launched, variables, others = False, set(), []
-    for cmd in commands:
-        while cmd and ASSIGNMENT.match(cmd[0].text):
-            others.append(cmd[0].text)
-            cmd = cmd[1:]
-        if not cmd:
+
+
+def read_launch(commands):
+    launched, names, others, binding = False, set(), [], False
+    for words, targets in commands:
+        others.extend(word.text for word in targets)
+        prefix = []
+        while words and ASSIGNMENT.match(words[0].raw):
+            others.append(words[0].text)
+            prefix.append(words[0])
+            words = words[1:]
+        if not words:
+            binding = binding or any(may_assign(word) for word in prefix + targets)
             continue
-        texts = [word.text for word in cmd]
+        texts = [word.text for word in words]
         if not_plain(texts):
             return UNCLEAR
-        others.extend(texts[1:])
-        if os.path.basename(texts[0]) in BINDING_COMMANDS:
-            others.append(BINDING_MARK)
-        if texts[1:1 + len(LAUNCH_WORDS)] != LAUNCH_WORDS or HELP_FLAG in texts:
-            others.append(texts[0])
+        binding = binding or os.path.basename(texts[0]) in BINDING_COMMANDS \
+            or any(may_assign(word) for word in prefix + words[program_variable(words[0]) is not None:]
+                   + targets)
+        if texts[1:1 + len(LAUNCH_WORDS)] != LAUNCH_WORDS:
+            others.extend(texts)
             continue
-        try:
-            name = program_variable(cmd[0])
-        except Unreadable:
-            return UNCLEAR
-        if name is not None:
-            variables.add(name)
-            launched = True
-        elif "$" not in cmd[0].raw and os.path.basename(texts[0]) in ORCA_PROGRAMS:
-            launched = True
-        else:
-            others.append(texts[0])
-    if variables and (BINDING_MARK in others
-                      or any(name in word for name in variables for word in others)):
-        return UNCLEAR  # the script itself may set the variable the launch runs
+        found = launch_names(words)
+        if found is None:
+            others.extend(texts)
+            continue
+        if HELP_FLAGS.intersection(texts):
+            others.extend(texts)
+            continue
+        launched = True
+        names |= found
+        skip = 1 if program_variable(words[0]) is not None else 0  # the program word itself
+        others.extend(word.text for word in words[skip:] if not word.names)
+    if names and (binding or any(name in text for name in names for text in others)):
+        return UNCLEAR  # the script itself may set a variable the launch expands
     return LAUNCH if launched else None
 
 
