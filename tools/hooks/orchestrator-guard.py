@@ -297,7 +297,7 @@ def memory_target(target, home=None) -> bool:
 GIT_DENY = {
     "commit", "add", "apply", "am", "cherry-pick", "merge", "rebase", "reset",
     "checkout", "switch", "restore", "rm", "mv", "push", "clean",
-    "filter-branch", "fetch", "pull", "notes", "replace", "update-ref",
+    "filter-branch", "pull", "notes", "replace", "update-ref",
     "symbolic-ref",
 }
 # Read-only subcommands allowed with any arguments. Everything not listed
@@ -326,6 +326,18 @@ GIT_READ_VERBS = {
     "worktree": ({"list"}, {"--porcelain", "-v", "--verbose"}, False),
     "submodule": ({"status"}, {"--recursive", "--cached"}, False),
 }
+# git fetch (live check 2026-12-01): a plain fetch updates only remote-tracking
+# refs and FETCH_HEAD, never the working tree or a local branch, so the
+# orchestrator may keep its view of origin current. Only these options, and
+# operands that are remote or ref names: no refspec (":"), no forced update
+# ("+"), no option that runs a command or rewrites the ref map. The only global
+# options allowed before it are -C and --no-pager, so no -c config override.
+GIT_FETCH_FLAGS = {
+    "--prune", "-p", "--prune-tags", "-P", "--tags", "-t", "--no-tags", "-n",
+    "--all", "--multiple", "--quiet", "-q", "--verbose", "-v", "--dry-run",
+    "--progress", "--no-progress", "--jobs", "-j",
+}
+GIT_FETCH_GLOBALS = {"-C", "--no-pager"}
 GIT_CONFIG_READ = {
     "--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin",
     "--show-scope", "--get-color", "--get-colorbool",
@@ -501,10 +513,29 @@ def git_config_reason(args):
     return "git config write"
 
 
+def git_fetch_reason(argv, args):
+    """Why a git fetch is not read-only, or None (see GIT_FETCH_FLAGS)."""
+    globals_, i = [], 1
+    while i < len(argv) and argv[i] != "fetch":
+        globals_.append(argv[i])
+        i += 2 if argv[i] in GIT_GLOBAL_WITH_VALUE else 1
+    if any(option_name(g) not in GIT_FETCH_GLOBALS for g in globals_):
+        return "git fetch after a global option other than -C or --no-pager"
+    for a in args:
+        if a.startswith("-"):
+            if a == "--" or option_name(a) not in GIT_FETCH_FLAGS:
+                return f"git fetch with option {option_name(a)}"
+        elif ":" in a or a.startswith("+"):
+            return "git fetch with a refspec that writes a local ref"
+    return None
+
+
 def git_reason(argv):
     sub, args = git_subcommand(argv)
     if sub is None or sub in GIT_ALLOW:
         return None
+    if sub == "fetch":
+        return git_fetch_reason(argv, args)
     if sub in GIT_DENY:
         return f"git {sub} mutates the repository"
     if sub in GIT_LISTING_FLAGS:

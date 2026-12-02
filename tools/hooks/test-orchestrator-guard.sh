@@ -157,7 +157,28 @@ run 0 "$M" Bash   '{"command":"git config --get user.name"}'
 run 0 "$M" Bash   '{"command":"git config --list"}'
 run 0 "$M" Bash   '{"command":"git -c core.pager=cat log --oneline -3"}'
 run 2 "$M" Bash   '{"command":"ls && git push origin main"}'
-run 2 "$M" Bash   '{"command":"true || git fetch origin"}'
+run 2 "$M" Bash   '{"command":"true || git pull origin"}'
+# Live check 2026-12-01: a plain fetch only updates remote-tracking refs and
+# FETCH_HEAD, never the working tree or a local branch, so the orchestrator may
+# keep its view of origin current from the main checkout.
+run 0 "$M" Bash   '{"command":"git fetch"}'
+run 0 "$M" Bash   '{"command":"git fetch origin"}'
+run 0 "$M" Bash   '{"command":"git fetch --prune origin"}'
+run 0 "$M" Bash   '{"command":"git fetch -q --all --tags"}'
+run 0 "$M" Bash   '{"command":"git fetch origin main"}'
+run 0 "$M" Bash   '{"command":"git -C . fetch origin"}'
+run 0 "$M" Bash   '{"command":"git fetch origin && git log --oneline -1 origin/main"}'
+run 2 "$M" Bash   '{"command":"git fetch origin main:main"}'                  # refspec writes a local branch
+run 2 "$M" Bash   '{"command":"git fetch origin +refs/heads/*:refs/heads/*"}' # forced refspec
+run 2 "$M" Bash   '{"command":"git fetch origin +main"}'                      # forced update
+run 2 "$M" Bash   '{"command":"git fetch --update-head-ok origin main:main"}'
+run 2 "$M" Bash   '{"command":"git fetch --upload-pack=/tmp/x origin"}'      # runs a command
+run 2 "$M" Bash   '{"command":"git fetch --refmap=refs/heads/*:refs/heads/* origin"}'
+run 2 "$M" Bash   '{"command":"git fetch --recurse-submodules origin"}'       # unknown option
+run 2 "$M" Bash   '{"command":"git -c core.sshCommand=x fetch origin"}'      # config override
+run 2 "$M" Bash   '{"command":"git --git-dir=/tmp/x fetch origin"}'          # another repository
+run 2 "$M" Bash   '{"command":"git fetch origin > out.txt"}'                  # redirect still denied
+run 2 "$M" Bash   '{"command":"git pull --ff-only"}'                          # pull moves the working tree
 run 2 "$M" Bash   '{"command":"echo a\ngit stash push -m x"}'
 run 2 "$M" Bash   '{"command":"git tag v1"}'
 run 2 "$M" Bash   '{"command":"git branch -d wt"}'
