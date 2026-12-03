@@ -53,6 +53,7 @@ SAFE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123
 SIMPLE_EXPANSION = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})")
 SAFE_DEFAULT = re.compile(r"[A-Za-z0-9_./-]*\Z", re.ASCII)
 IFS_NAME = "IFS"
+COMMAND_HASH = "BASH_CMDS"  # bash's command hash table; BASH_CMDS[orca]=x makes orca run x
 REDIRECTS = frozenset({">", ">>", "<", ">&", "<&", "&>", "&>>", ">|", "<>"})
 DOUBLE_QUOTE_ESCAPES = '$`"\\'
 # Text that starts syntax the reader does not follow: command and process substitution,
@@ -128,34 +129,35 @@ of guessing.
   Every other word of the launch command may hold, outside quotes, only ASCII
   letters, digits and _ . / : = @ % + , - and expansions only of the form
   $NAME or ${NAME} (quoted or not).
-  Unclear (role unknown): the script has an unterminated quote, a backslash
-  as its last character, an operator with no command before it, two
-  separators in a row, a list that ends after && || | |&, or a redirection
-  without a target; a launch command has another character outside quotes
-  (globs * ? [, braces, ~, a carriage return, non-ASCII) or another expansion
-  ($1, $@, ${NAME:-x} in an argument), a NAME=value word with such a
-  character or expansion, or a redirection whose target holds an expansion or
-  such a character or, after >& or <&, is not an fd number or -; an expansion
-  other than $NAME or ${NAME} anywhere in the script (it may stop bash, as a
-  bad substitution does, or set a variable), except the launch's own program
-  variable with an Orca default; command or
-  process substitution ($( and backticks, <( >( ), a here-document or
-  here-string (<<), an ANSI-C or locale quote ($' $"); a ( or ) (subshells,
-  function definitions, arrays, arithmetic); another operator such as ;; ;&;
-  a command that starts with a structure word (if then else elif fi for while
-  until do done case esac select function coproc { } [[ ]] ! time); a command
-  that changes what later words run (eval source . alias unalias trap exec hash
-  enable builtin command, set -n or -o noexec, shopt expand_aliases); a
-  wrapper program (env sudo doas timeout nohup xargs nice ionice setsid stdbuf
-  watch parallel ssh, or a shell bash sh zsh dash ksh) whose words contain
-  "worker-start"; or, when the launch expands a variable (as its program or
-  in an argument), that variable's name in any other word of the script
-  (redirection targets and NAME=value words included), any of declare typeset
-  local export readonly read mapfile readarray unset getopts printf let, or an
-  expansion other than $NAME or ${NAME} anywhere (such as ${NAME:=value}),
-  since the script may set the variable itself (also by a prefix assignment or
-  a nameref); an unquoted expansion in the launch also counts IFS as such a
-  variable, since its value is split at IFS.
+  Unclear (role unknown): the script has an unterminated quote, a backslash as
+  its last character, an operator with no command before it, two separators in
+  a row, a list that ends after && || | |&, or a redirection without a target;
+  a launch command has another character outside quotes (globs * ? [, braces,
+  ~, a carriage return, non-ASCII) or another expansion ($1, $@, ${NAME:-x} in
+  an argument), a NAME=value word with such a character or expansion, or a
+  redirection whose target holds an expansion or such a character or, after >&
+  or <&, is not an fd number or -; an expansion BASH_CMDS in any word (the
+  command hash, which can make orca run another program, as
+  BASH_CMDS[orca]=/usr/bin/echo does); an expansion other than $NAME or
+  ${NAME} anywhere in the script (it may stop bash, as a bad substitution
+  does, or set a variable), except the launch's own program variable with an
+  Orca default; command or process substitution ($( and backticks, <( >( ), a
+  here-document or here-string (<<), an ANSI-C or locale quote ($' $"); a ( or
+  ) (subshells, function definitions, arrays, arithmetic); another operator
+  such as ;; ;&; a command that starts with a structure word (if then else
+  elif fi for while until do done case esac select function coproc { } [[ ]] !
+  time); a command that changes what later words run (eval source . alias
+  unalias trap exec hash enable builtin command, set -n or -o noexec, shopt
+  expand_aliases); a wrapper program (env sudo doas timeout nohup xargs nice
+  ionice setsid stdbuf watch parallel ssh, or a shell bash sh zsh dash ksh)
+  whose words contain "worker-start"; or, when the launch expands a variable
+  (as its program or in an argument), that variable's name in any other word
+  of the script (redirection targets and NAME=value words included), any of
+  declare typeset local export readonly read mapfile readarray unset getopts
+  printf let, or an expansion other than $NAME or ${NAME} anywhere (such as
+  ${NAME:=value}), since the script may set the variable itself (also by a
+  prefix assignment or a nameref); an unquoted expansion in the launch also
+  counts IFS as such a variable, since its value is split at IFS.
   Not a launch: the launch words as arguments of another program (echo, rg,
   git commit -m ...), in a comment, after a single-quoted '$ORCA', a variable
   with another name, a variable that is only part of the program word, or a
@@ -496,6 +498,9 @@ def read_launch(commands):
     if any(may_assign(word) and program_variable(word) is None for words, targets in commands
            for word in words + [target for _, target in targets]):
         return UNCLEAR  # an unsupported expansion anywhere may stop the script or set a variable
+    if any(COMMAND_HASH in word.text for words, targets in commands
+           for word in words + [target for _, target in targets]):
+        return UNCLEAR  # the script may map a command name to another program
     for words, targets in commands:
         others.extend(word.text for _, word in targets)
         prefix = []

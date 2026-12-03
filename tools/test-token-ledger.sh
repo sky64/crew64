@@ -708,6 +708,11 @@ ROWS = [
     ("unclear", "bad substitution in an earlier command", "echo ${x!bad}; " + L),
     ("unclear", "expansion with an operator in another command", 'echo "${S:-x}"; ' + L),
     ("unclear", "pattern in a prefix assignment", "X=*.txt " + L),
+    # Review of afa730c: the command hash set in the script.
+    ("unclear", "BASH_CMDS entry set before the launch", "BASH_CMDS[orca]=/usr/bin/echo; " + L),
+    ("unclear", "BASH_CMDS as a prefix assignment", "BASH_CMDS[orca]=/usr/bin/echo " + L),
+    ("unclear", "BASH_CMDS through printf -v", "printf -v 'BASH_CMDS[orca]' /usr/bin/echo; " + L),
+    ("unclear", "BASH_CMDS through read", "read 'BASH_CMDS[orca]' < f; " + L),
     ("unclear", "variable default another program", '"${ORCA_CLI_COMMAND:-echo}" orchestration worker-start'),
     ("launch", "variable named again in an argument of the launch", V + ' --title "$ORCA_CLI_COMMAND"'),
 ]
