@@ -160,18 +160,19 @@ of guessing.
   git commit -m ...), in a comment, after a single-quoted '$ORCA', a variable
   with another name, a variable that is only part of the program word, or a
   call to another tool.
-Limits: the launch test is static. A plain launch counts even when an earlier
-command fails or exits first, a redirection of the launch that fails when
-bash opens its file (a missing input file, a directory or a file without
-permission) is not seen, PATH is not resolved (./orca counts), and a
-function or alias named orca that the shell got from outside the script is
-not seen. A
-script is read only when its text contains "worker-start" as written, so a
-launch that spells it with quotes or a backslash inside the word is missed. A
-variable's value comes from outside the script and is not checked. A launch
-written in any form listed under Unclear is never counted as orchestrator
-work; it moves the session to unknown unless the session has a plain launch or
-a dispatch prompt.
+Limits: the launch test is static. It decides whether a call attempts an Orca
+launch, not whether the launch succeeds: an attempt that bash or Orca aborts
+at run time still counts, since the session was orchestrating. A plain launch
+counts even when an earlier command fails or exits first, a redirection of the
+launch that fails when bash opens its file (a missing input file, a directory
+or a file without permission) is not seen, PATH is not resolved (./orca
+counts), and a function or alias named orca that the shell got from outside
+the script is not seen. A script is read only when its text contains
+"worker-start" as written, so a launch that spells it with quotes or a
+backslash inside the word is missed. A variable's value comes from outside the
+script and is not checked. A launch written in any form listed under Unclear
+is never counted as orchestrator work; it moves the session to unknown unless
+the session has a plain launch or a dispatch prompt.
 
 Date range (UTC days, both ends inclusive):
   Claude and dsh are filtered per call, by the call's own timestamp.
