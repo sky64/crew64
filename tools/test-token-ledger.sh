@@ -697,6 +697,17 @@ ROWS = [
     ("unclear", "expansion with an operator in the launch", L + ' "${S:-x}"'),
     ("launch", "quoted variable argument from outside", L + ' --spec-file "$TMPDIR/b.md"'),
     ("unclear", "assigning expansion elsewhere before a variable argument", ': "${S:=--help}"; ' + L + ' "$S"'),
+    # Review of 7628973: a redirection or expansion that stops bash before the launch.
+    ("unclear", "fd duplication to a word", L + " <&not_an_fd"),
+    ("unclear", "expansion in a redirection target of the launch", L + ' > "$LOG"'),
+    ("unclear", "pattern in a redirection target of the launch", L + " > *.log"),
+    ("launch", "fd duplication to a number", L + " 2>&1"),
+    ("launch", "fd closed with >&-", L + " >&-"),
+    ("launch", "fd moved with 3>&2-", L + " 3>&2-"),
+    ("unclear", "bad substitution in a prefix assignment", "X=${x!bad} " + L),
+    ("unclear", "bad substitution in an earlier command", "echo ${x!bad}; " + L),
+    ("unclear", "expansion with an operator in another command", 'echo "${S:-x}"; ' + L),
+    ("unclear", "pattern in a prefix assignment", "X=*.txt " + L),
     ("unclear", "variable default another program", '"${ORCA_CLI_COMMAND:-echo}" orchestration worker-start'),
     ("launch", "variable named again in an argument of the launch", V + ' --title "$ORCA_CLI_COMMAND"'),
 ]

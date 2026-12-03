@@ -43,6 +43,8 @@ NEWLINE = "\n"
 OPERATOR_CHARS = ";&|<>()"
 WORD_END = BLANKS + NEWLINE + OPERATOR_CHARS
 SEPARATORS = frozenset({";", "&", "&&", "||", "|", "|&"})
+FD_DUPLICATIONS = frozenset({">&", "<&"})
+FD_TARGET = re.compile(r"(?:[0-9]+-?|-)\Z", re.ASCII)
 CONTINUED_LISTS = frozenset({"&&", "||", "|", "|&"})  # a command must follow, after any newlines
 FD_NUMBER = re.compile(r"[0-9]+\Z", re.ASCII)
 # Unquoted characters with no special meaning in a word; anything else (globs, braces, tilde,
@@ -131,7 +133,12 @@ of guessing.
   separators in a row, a list that ends after && || | |&, or a redirection
   without a target; a launch command has another character outside quotes
   (globs * ? [, braces, ~, a carriage return, non-ASCII) or another expansion
-  ($1, $@, ${NAME:-x} in an argument); command or
+  ($1, $@, ${NAME:-x} in an argument), a NAME=value word with such a
+  character or expansion, or a redirection whose target holds an expansion or
+  such a character or, after >& or <&, is not an fd number or -; an expansion
+  other than $NAME or ${NAME} anywhere in the script (it may stop bash, as a
+  bad substitution does, or set a variable), except the launch's own program
+  variable with an Orca default; command or
   process substitution ($( and backticks, <( >( ), a here-document or
   here-string (<<), an ANSI-C or locale quote ($' $"); a ( or ) (subshells,
   function definitions, arrays, arithmetic); another operator such as ;; ;&;
@@ -154,7 +161,9 @@ of guessing.
   with another name, a variable that is only part of the program word, or a
   call to another tool.
 Limits: the launch test is static. A plain launch counts even when an earlier
-command fails or exits first, PATH is not resolved (./orca counts), and a
+command fails or exits first, a redirection of the launch that fails when
+bash opens its file (a missing input file, a directory or a file without
+permission) is not seen, PATH is not resolved (./orca counts), and a
 function or alias named orca that the shell got from outside the script is
 not seen. A
 script is read only when its text contains "worker-start" as written, so a
@@ -383,17 +392,20 @@ def shell_tokens(s):
 
 def simple_commands(tokens):
     """(words, redirection targets) per simple command; raises Unreadable on a malformed list."""
-    commands, words, targets = [], [], []
-    redirect = False  # the last token was a redirection operator, its target is due
+    commands, words, targets = [], [], []  # targets: (operator, Word)
+    redirect = None  # the redirection operator whose target is due
     need_command = False  # after && || | |& a command must follow (newlines may come first)
     for tok in tokens:
         if isinstance(tok, Word):
-            (targets if redirect else words).append(tok)
-            redirect = need_command = False
+            if redirect:
+                targets.append((redirect, tok))
+            else:
+                words.append(tok)
+            redirect, need_command = None, False
         elif redirect:
             raise Unreadable("redirection without a target")
         elif tok in REDIRECTS:
-            redirect = True
+            redirect = tok
         elif tok == NEWLINE and (need_command or not words and not targets):
             continue
         elif not words and not targets:
@@ -470,24 +482,32 @@ def launch_status(script):
         return UNCLEAR
 
 
+def safe_redirection(op, word):
+    """True when a redirection of the launch command cannot fail from its own text: a target
+    without expansions or special characters, and an fd number or - after >& and <&."""
+    if word.unsafe or word.names:
+        return False
+    return op not in FD_DUPLICATIONS or FD_TARGET.match(word.raw) is not None
+
+
 def read_launch(commands):
     launched, names, others, binding = False, set(), [], False
+    if any(may_assign(word) and program_variable(word) is None for words, targets in commands
+           for word in words + [target for _, target in targets]):
+        return UNCLEAR  # an unsupported expansion anywhere may stop the script or set a variable
     for words, targets in commands:
-        others.extend(word.text for word in targets)
+        others.extend(word.text for _, word in targets)
         prefix = []
         while words and ASSIGNMENT.match(words[0].raw):
             others.append(words[0].text)
             prefix.append(words[0])
             words = words[1:]
         if not words:
-            binding = binding or any(may_assign(word) for word in prefix + targets)
             continue
         texts = [word.text for word in words]
         if not_plain(texts):
             return UNCLEAR
-        binding = binding or os.path.basename(texts[0]) in BINDING_COMMANDS \
-            or any(may_assign(word) for word in prefix + words[program_variable(words[0]) is not None:]
-                   + targets)
+        binding = binding or os.path.basename(texts[0]) in BINDING_COMMANDS
         if texts[1:1 + len(LAUNCH_WORDS)] != LAUNCH_WORDS:
             others.extend(texts)
             continue
@@ -498,6 +518,9 @@ def read_launch(commands):
         if HELP_FLAGS.intersection(texts):
             others.extend(texts)
             continue
+        if any(word.unsafe for word in prefix) \
+                or not all(safe_redirection(op, word) for op, word in targets):
+            return UNCLEAR
         launched = True
         names |= found
         skip = 1 if program_variable(words[0]) is not None else 0  # the program word itself
