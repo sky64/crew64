@@ -53,7 +53,9 @@ SAFE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123
 SIMPLE_EXPANSION = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})")
 SAFE_DEFAULT = re.compile(r"[A-Za-z0-9_./-]*\Z", re.ASCII)
 IFS_NAME = "IFS"
-COMMAND_HASH = "BASH_CMDS"  # bash's command hash table; BASH_CMDS[orca]=x makes orca run x
+# Shell state that can make a command name run another program: the command hash
+# (BASH_CMDS[orca]=x), the alias table, and posix mode, which turns alias expansion on.
+SHELL_STATE_NAMES = ("BASH_CMDS", "BASH_ALIASES", "POSIXLY_CORRECT")
 REDIRECTS = frozenset({">", ">>", "<", ">&", "<&", "&>", "&>>", ">|", "<>"})
 DOUBLE_QUOTE_ESCAPES = '$`"\\'
 # Text that starts syntax the reader does not follow: command and process substitution,
@@ -136,8 +138,9 @@ of guessing.
   ~, a carriage return, non-ASCII) or another expansion ($1, $@, ${NAME:-x} in
   an argument), a NAME=value word with such a character or expansion, or a
   redirection whose target holds an expansion or such a character or, after >&
-  or <&, is not an fd number or -; an expansion BASH_CMDS in any word (the
-  command hash, which can make orca run another program, as
+  or <&, is not an fd number or -; an expansion BASH_CMDS, BASH_ALIASES or
+  POSIXLY_CORRECT in any word, or set -o posix (the command hash and the alias
+  table, which posix mode turns on, can make orca run another program, as
   BASH_CMDS[orca]=/usr/bin/echo does); an expansion other than $NAME or
   ${NAME} anywhere in the script (it may stop bash, as a bad substitution
   does, or set a variable), except the launch's own program variable with an
@@ -446,7 +449,7 @@ def not_plain(texts):
     if program in STRUCTURE_WORDS or os.path.basename(program) in STATE_COMMANDS:
         return True
     if program == "set":
-        return any(NOEXEC_FLAG.match(t) for t in texts[1:]) or "noexec" in texts
+        return any(NOEXEC_FLAG.match(t) for t in texts[1:]) or "noexec" in texts or "posix" in texts
     if program == "shopt":
         return "expand_aliases" in texts
     return os.path.basename(program) in WRAPPERS and any(LAUNCH_HINT in t for t in texts)
@@ -498,7 +501,7 @@ def read_launch(commands):
     if any(may_assign(word) and program_variable(word) is None for words, targets in commands
            for word in words + [target for _, target in targets]):
         return UNCLEAR  # an unsupported expansion anywhere may stop the script or set a variable
-    if any(COMMAND_HASH in word.text for words, targets in commands
+    if any(name in word.text for name in SHELL_STATE_NAMES for words, targets in commands
            for word in words + [target for _, target in targets]):
         return UNCLEAR  # the script may map a command name to another program
     for words, targets in commands:

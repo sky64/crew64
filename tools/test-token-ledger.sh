@@ -713,6 +713,11 @@ ROWS = [
     ("unclear", "BASH_CMDS as a prefix assignment", "BASH_CMDS[orca]=/usr/bin/echo " + L),
     ("unclear", "BASH_CMDS through printf -v", "printf -v 'BASH_CMDS[orca]' /usr/bin/echo; " + L),
     ("unclear", "BASH_CMDS through read", "read 'BASH_CMDS[orca]' < f; " + L),
+    # Review of 53798e3: the alias table, turned on by posix mode.
+    ("unclear", "POSIXLY_CORRECT and BASH_ALIASES", "POSIXLY_CORRECT=1; BASH_ALIASES[orca]=echo\n" + L),
+    ("unclear", "set -o posix", "set -o posix\n" + L),
+    ("unclear", "BASH_ALIASES alone", "BASH_ALIASES[orca]=echo\n" + L),
+    ("unclear", "POSIXLY_CORRECT as a prefix", "POSIXLY_CORRECT=1 " + L),
     ("unclear", "variable default another program", '"${ORCA_CLI_COMMAND:-echo}" orchestration worker-start'),
     ("launch", "variable named again in an argument of the launch", V + ' --title "$ORCA_CLI_COMMAND"'),
 ]
