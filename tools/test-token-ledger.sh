@@ -603,7 +603,9 @@ ROWS = [
     (None, "worker-start spelled with a quote inside the word", 'orca orchestration worker"-"start'),
     ("launch", "lower-case orca variable", "$orca_bin orchestration worker-start"),
     ("launch", "an unrelated assignment before a variable launch", "x=1; " + V),
-    ("launch", "declare after a literal launch", L + "; declare x=1"),
+    ("unclear", "declare after a literal launch (anywhere counts)", L + "; declare x=1"),
+    ("launch", "printf without -v before the launch", 'printf "%s\\n" hi; ' + L),
+    ("launch", "expansion in an argument of another command", 'echo "$HOME"; ' + L),
     ("launch", "set -euo pipefail before the launch", "set -euo pipefail; " + L),
     # Mentions: not a launch.
     (None, "no worker-start at all", "ls -la"),
@@ -718,6 +720,16 @@ ROWS = [
     ("unclear", "set -o posix", "set -o posix\n" + L),
     ("unclear", "BASH_ALIASES alone", "BASH_ALIASES[orca]=echo\n" + L),
     ("unclear", "POSIXLY_CORRECT as a prefix", "POSIXLY_CORRECT=1 " + L),
+    # Review of 50b4395: commands whose effect is computed at run time, with a literal launch.
+    ("unclear", "eval through a variable program defines orca", "runner=eval\n$runner 'orca() { echo \"$@\"; }'\n" + L),
+    ("unclear", "printf -v to a computed BASH_CMDS name", 'a=BASH_\nb=CMDS\nprintf -v "$a$b[orca]" /usr/bin/echo\n' + L),
+    ("unclear", "a program word from a variable", '"$EDITOR" notes.md; ' + L),
+    ("unclear", "read before a literal launch", "read x < f; " + L),
+    ("unclear", "export before a literal launch", "export X=1; " + L),
+    ("unclear", "unset before a literal launch", "unset X; " + L),
+    ("unclear", "let before a literal launch", "let x=1; " + L),
+    ("unclear", "array subscript assignment", "a[1]=x; " + L),
+    ("unclear", "array subscript prefix assignment", "a[1]=x " + L),
     ("unclear", "variable default another program", '"${ORCA_CLI_COMMAND:-echo}" orchestration worker-start'),
     ("launch", "variable named again in an argument of the launch", V + ' --title "$ORCA_CLI_COMMAND"'),
 ]

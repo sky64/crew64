@@ -74,7 +74,8 @@ WRAPPERS = frozenset({"env", "sudo", "doas", "timeout", "nohup", "xargs", "nice"
                       "dash", "ksh"})
 # Builtins that can set a variable by a name given in a word (also indirectly, as with declare -n).
 BINDING_COMMANDS = frozenset({"declare", "typeset", "local", "export", "readonly", "read",
-                              "mapfile", "readarray", "unset", "getopts", "printf", "let"})
+                              "mapfile", "readarray", "unset", "getopts", "let"})
+PRINTF, PRINTF_VAR_FLAG = "printf", "-v"  # printf -v NAME assigns NAME
 # NAME=, NAME+= or NAME[subscript]= at the start of a word; group 1 is the name.
 ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?\+?=")
 NOEXEC_FLAG = re.compile(r"-[A-Za-z]*n[A-Za-z]*\Z")
@@ -138,9 +139,9 @@ of guessing.
   ~, a carriage return, non-ASCII) or another expansion ($1, $@, ${NAME:-x} in
   an argument), a NAME=value word with such a character or expansion, or a
   redirection whose target holds an expansion or such a character or, after >&
-  or <&, is not an fd number or -; an expansion BASH_CMDS, BASH_ALIASES or
-  POSIXLY_CORRECT in any word, or set -o posix (the command hash and the alias
-  table, which posix mode turns on, can make orca run another program, as
+  or <&, is not an fd number or -; BASH_CMDS, BASH_ALIASES or POSIXLY_CORRECT
+  in any word, or set -o posix (the command hash and the alias table, which
+  posix mode turns on, can make orca run another program, as
   BASH_CMDS[orca]=/usr/bin/echo does); an expansion other than $NAME or
   ${NAME} anywhere in the script (it may stop bash, as a bad substitution
   does, or set a variable), except the launch's own program variable with an
@@ -153,14 +154,18 @@ of guessing.
   unalias trap exec hash enable builtin command, set -n or -o noexec, shopt
   expand_aliases); a wrapper program (env sudo doas timeout nohup xargs nice
   ionice setsid stdbuf watch parallel ssh, or a shell bash sh zsh dash ksh)
-  whose words contain "worker-start"; or, when the launch expands a variable
+  whose words contain "worker-start"; or, anywhere in a script with a launch,
+  a command whose program word holds a $ (its program is chosen at run time,
+  and could be eval), any of declare typeset local export readonly read
+  mapfile readarray unset getopts let or printf -v (they assign by a name that
+  may be computed, as printf -v "$a$b[orca]" does), or a NAME[subscript]=value
+  word (the subscript is evaluated); or, when the launch expands a variable
   (as its program or in an argument), that variable's name in any other word
-  of the script (redirection targets and NAME=value words included), any of
-  declare typeset local export readonly read mapfile readarray unset getopts
-  printf let, or an expansion other than $NAME or ${NAME} anywhere (such as
-  ${NAME:=value}), since the script may set the variable itself (also by a
-  prefix assignment or a nameref); an unquoted expansion in the launch also
-  counts IFS as such a variable, since its value is split at IFS.
+  of the script (redirection targets and NAME=value words included), or an
+  expansion other than $NAME or ${NAME} anywhere (such as ${NAME:=value}),
+  since the script may set the variable itself (also by a prefix assignment or
+  a nameref); an unquoted expansion in the launch also counts IFS as such a
+  variable, since its value is split at IFS.
   Not a launch: the launch words as arguments of another program (echo, rg,
   git commit -m ...), in a comment, after a single-quoted '$ORCA', a variable
   with another name, a variable that is only part of the program word, or a
@@ -497,7 +502,7 @@ def safe_redirection(op, word):
 
 
 def read_launch(commands):
-    launched, names, others, binding = False, set(), [], False
+    launched, names, others, changes_state = False, set(), [], False
     if any(may_assign(word) and program_variable(word) is None for words, targets in commands
            for word in words + [target for _, target in targets]):
         return UNCLEAR  # an unsupported expansion anywhere may stop the script or set a variable
@@ -510,18 +515,16 @@ def read_launch(commands):
         while words and ASSIGNMENT.match(words[0].raw):
             others.append(words[0].text)
             prefix.append(words[0])
+            changes_state = changes_state or "[" in ASSIGNMENT.match(words[0].raw).group(0)
             words = words[1:]
         if not words:
             continue
         texts = [word.text for word in words]
         if not_plain(texts):
             return UNCLEAR
-        binding = binding or os.path.basename(texts[0]) in BINDING_COMMANDS
-        if texts[1:1 + len(LAUNCH_WORDS)] != LAUNCH_WORDS:
-            others.extend(texts)
-            continue
-        found = launch_names(words)
+        found = launch_names(words) if texts[1:1 + len(LAUNCH_WORDS)] == LAUNCH_WORDS else None
         if found is None:
+            changes_state = changes_state or binds_names(texts) or "$" in words[0].raw
             others.extend(texts)
             continue
         if HELP_FLAGS.intersection(texts):
@@ -534,9 +537,19 @@ def read_launch(commands):
         names |= found
         skip = 1 if program_variable(words[0]) is not None else 0  # the program word itself
         others.extend(word.text for word in words[skip:] if not word.names)
-    if names and (binding or any(name in text for name in names for text in others)):
+    if launched and changes_state:
+        return UNCLEAR  # another command may define orca or change shell state by a computed name
+    if names and any(name in text for name in names for text in others):
         return UNCLEAR  # the script itself may set a variable the launch expands
     return LAUNCH if launched else None
+
+
+def binds_names(texts):
+    """True for a builtin that assigns or removes a variable named by a word (printf only with -v)."""
+    program = os.path.basename(texts[0])
+    if program == PRINTF:
+        return any(text.startswith(PRINTF_VAR_FLAG) for text in texts[1:])
+    return program in BINDING_COMMANDS
 
 
 def task_of(cwd):
