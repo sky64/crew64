@@ -72,10 +72,15 @@ STATE_COMMANDS = frozenset({"eval", "source", ".", "alias", "unalias", "trap", "
 WRAPPERS = frozenset({"env", "sudo", "doas", "timeout", "nohup", "xargs", "nice", "ionice",
                       "setsid", "stdbuf", "watch", "parallel", "ssh", "bash", "sh", "zsh",
                       "dash", "ksh"})
-# Builtins that can set a variable by a name given in a word (also indirectly, as with declare -n).
-BINDING_COMMANDS = frozenset({"declare", "typeset", "local", "export", "readonly", "read",
-                              "mapfile", "readarray", "unset", "getopts", "let"})
 PRINTF, PRINTF_VAR_FLAG = "printf", "-v"  # printf -v NAME assigns NAME
+SET = "set"  # beside a launch only with these options (set -euo pipefail):
+SAFE_SET_FLAGS = re.compile(r"[-+](?:[eux]+o?|o)\Z")
+SAFE_SET_NAMES = frozenset({"errexit", "nounset", "xtrace", "pipefail"})
+# The only programs another command in a script with a launch may run. Anything else, a builtin
+# such as fc, eval or declare, a wrapper or an unknown program, could change what orca runs.
+BESIDE_LAUNCH = frozenset({"cd", "pwd", "ls", "echo", PRINTF, "cat", "head", "tail", "wc",
+                           "grep", "rg", "jq", "git", "gh", "test", "[", "true", "false", ":",
+                           "sleep", "date", "mkdir"}) | ORCA_PROGRAMS
 # NAME=, NAME+= or NAME[subscript]= at the start of a word; group 1 is the name.
 ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?\+?=")
 NOEXEC_FLAG = re.compile(r"-[A-Za-z]*n[A-Za-z]*\Z")
@@ -108,11 +113,11 @@ task of its parent session. task = last path component of the session cwd.
 
 Launch rule: only shell tool calls are read (Claude: tool_use "Bash",
 input.command; Codex: event_msg item_completed with item type
-"CommandExecution", command [bash, -lc, script]; dsh: tool/call "bash",
-arguments.command), and only when the script contains "worker-start". The
-reader does not run anything and does not follow shell structure: it reads
-plain simple commands only, and anything else makes the call unclear instead
-of guessing.
+"CommandExecution", command [shell, flag, script] with shell bash, sh or zsh
+and flag -c or -lc; dsh: tool/call "bash", arguments.command), and only when
+the script contains "worker-start". The reader does not run anything and does
+not follow shell structure: it reads plain simple commands only, and anything
+else makes the call unclear instead of guessing.
   Words: single quotes, double quotes (a backslash escapes $ ` " and
   backslash) and backslash escapes are honoured; backslash-newline joins
   lines; adjacent quoted and plain parts are one word; "#" at the start of a
@@ -155,17 +160,23 @@ of guessing.
   expand_aliases); a wrapper program (env sudo doas timeout nohup xargs nice
   ionice setsid stdbuf watch parallel ssh, or a shell bash sh zsh dash ksh)
   whose words contain "worker-start"; or, anywhere in a script with a launch,
-  a command whose program word holds a $ (its program is chosen at run time,
-  and could be eval), any of declare typeset local export readonly read
-  mapfile readarray unset getopts let or printf -v (they assign by a name that
-  may be computed, as printf -v "$a$b[orca]" does), or a NAME[subscript]=value
-  word (the subscript is evaluated); or, when the launch expands a variable
-  (as its program or in an argument), that variable's name in any other word
-  of the script (redirection targets and NAME=value words included), or an
-  expansion other than $NAME or ${NAME} anywhere (such as ${NAME:=value}),
-  since the script may set the variable itself (also by a prefix assignment or
-  a nameref); an unquoted expansion in the launch also counts IFS as such a
-  variable, since its value is split at IFS.
+  any other command that is not on the allow list: its program, written
+  literally without $ or a path, must be one of cd pwd ls echo printf cat head
+  tail wc grep rg jq git gh test [ true false : sleep date mkdir orca orca-ide
+  orca-dev, or set with only -e -u -x and -o errexit, nounset, xtrace or
+  pipefail (also +, and clustered as in set -euo pipefail); printf may not
+  have -v; and no argument or redirection target of it may name an orca,
+  orca-ide or orca-dev file by basename (it could replace the program the
+  launch runs); every builtin, wrapper and other program is off the list,
+  since it could define orca or change shell state (as fc -s running history
+  does); a NAME[subscript]=value word anywhere is unclear too (the subscript
+  is evaluated); or, when the launch expands a variable (as its program or in
+  an argument), that variable's name in any other word of the script
+  (redirection targets and NAME=value words included), or an expansion other
+  than $NAME or ${NAME} anywhere (such as ${NAME:=value}), since the script
+  may set the variable itself (also by a prefix assignment or a nameref); an
+  unquoted expansion in the launch also counts IFS as such a variable, since
+  its value is split at IFS.
   Not a launch: the launch words as arguments of another program (echo, rg,
   git commit -m ...), in a comment, after a single-quoted '$ORCA', a variable
   with another name, a variable that is only part of the program word, or a
@@ -524,7 +535,7 @@ def read_launch(commands):
             return UNCLEAR
         found = launch_names(words) if texts[1:1 + len(LAUNCH_WORDS)] == LAUNCH_WORDS else None
         if found is None:
-            changes_state = changes_state or binds_names(texts) or "$" in words[0].raw
+            changes_state = changes_state or not allowed_beside_launch(words, targets)
             others.extend(texts)
             continue
         if HELP_FLAGS.intersection(texts):
@@ -544,12 +555,35 @@ def read_launch(commands):
     return LAUNCH if launched else None
 
 
-def binds_names(texts):
-    """True for a builtin that assigns or removes a variable named by a word (printf only with -v)."""
-    program = os.path.basename(texts[0])
-    if program == PRINTF:
-        return any(text.startswith(PRINTF_VAR_FLAG) for text in texts[1:])
-    return program in BINDING_COMMANDS
+def safe_set(texts):
+    """True for set with only -e -u -x (or +) and -o/+o errexit, nounset, xtrace or pipefail
+    (also clustered, as in set -euo pipefail)."""
+    expect_name = False
+    for text in texts:
+        if expect_name:
+            if text not in SAFE_SET_NAMES:
+                return False
+            expect_name = False
+        elif SAFE_SET_FLAGS.match(text):
+            expect_name = text.endswith("o")  # -o, or a cluster such as -euo, takes an option name
+        else:
+            return False
+    return not expect_name
+
+
+def allowed_beside_launch(words, targets):
+    """True for a command that may share a script with a launch: its program is a literal name on
+    the allow list, printf has no -v, and no argument or redirection target names an Orca program
+    file (it could replace the program the launch runs)."""
+    program = words[0]
+    texts = [word.text for word in words[1:]] + [word.text for _, word in targets]
+    if program.text == SET and "$" not in program.raw:
+        return safe_set(texts)
+    if "$" in program.raw or program.text not in BESIDE_LAUNCH:
+        return False
+    if program.text == PRINTF and any(text.startswith(PRINTF_VAR_FLAG) for text in texts):
+        return False
+    return not any(os.path.basename(text.rstrip("/")) in ORCA_PROGRAMS for text in texts)
 
 
 def task_of(cwd):
