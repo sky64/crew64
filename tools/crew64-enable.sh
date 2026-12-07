@@ -4,8 +4,11 @@
 #
 # Run by path from a human or unharnessed session (the orchestrator guard
 # would deny its writes). Steps: merge the plugin into .claude/settings.json;
-# write .claude/crew64.json from config/crew64.defaults.json or
-# from --config (validated first; an existing file is never overwritten); add
+# write .claude/crew64.json (an existing file is never overwritten) from the
+# first of: --config; the per-machine default
+# ${XDG_CONFIG_HOME:-$HOME/.config}/crew64/crew64.json, when it exists;
+# config/crew64.defaults.json. A source other than the shipped file is
+# validated first, and a bad one stops the run, never falls back. Then add
 # the orchestrator line to CLAUDE.md; register the repo with Orca and set its
 # base ref; list the Orca worktree directory in the untracked
 # .claude/settings.local.json (features.native_worktree_access); commit the three files unless --no-commit. Also installs or
@@ -43,11 +46,24 @@ fi
 repo="$(realpath "$toplevel")"
 echo "target: $repo"
 
-# 0. Validate a prepared config before touching anything.
+# 0. Validate a prepared config before touching anything. Without --config the
+# per-machine default stands in, but it is looked at only when a config will be
+# written: a repo that has one (or a legacy one that 1b renames) must not fail
+# over a file it will not use. -L catches a dangling symlink, which -e misses.
+config_label="--config"
+machine_config="${XDG_CONFIG_HOME:-$HOME/.config}/crew64/crew64.json"
+if [ -z "$config_src" ] && [ ! -e "$repo/.claude/crew64.json" ] && [ ! -e "$repo/.claude/ai-dev-system.json" ] \
+   && { [ -e "$machine_config" ] || [ -L "$machine_config" ]; }; then
+  if [ ! -f "$machine_config" ] || [ ! -r "$machine_config" ]; then
+    echo "crew64-enable: machine default $machine_config is not a readable regular file" >&2
+    exit 1
+  fi
+  config_src="$machine_config"; config_label="machine default $machine_config"
+fi
 if [ -n "$config_src" ]; then
   config_src="$(cd "$(dirname "$config_src")" && pwd)/$(basename "$config_src")"
   if ! problems="$(python3 -I "$reader" check "$config_src")"; then
-    echo "crew64-enable: --config failed check:" >&2
+    echo "crew64-enable: $config_label failed check:" >&2
     printf '%s\n' "$problems" >&2
     exit 1
   fi

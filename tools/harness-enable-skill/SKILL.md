@@ -21,7 +21,7 @@ Flags: `--no-commit` leaves the files staged but uncommitted; `--no-skill` skips
 What it does, in order:
 
 1. Installs or refreshes this user-level wrapper so it forwards to the plugin's `tools/crew64-enable.sh` wherever that checkout lives.
-2. Merges `extraKnownMarketplaces` and `enabledPlugins` for `crew64@crew64` into the repository's `.claude/settings.json`, keeping any existing keys, and writes `.claude/crew64.json` from the plugin defaults (or `--config`).
+2. Merges `extraKnownMarketplaces` and `enabledPlugins` for `crew64@crew64` into the repository's `.claude/settings.json`, keeping any existing keys, and writes `.claude/crew64.json` from `--config`, otherwise from the per-machine default `${XDG_CONFIG_HOME:-~/.config}/crew64/crew64.json` when it exists, otherwise from the plugin defaults.
 3. Registers the main checkout as `crew64.trustedRoot` in your global git config and appends the orchestrator line to `CLAUDE.md` (through the symlink when it is one), creating the file if needed.
 4. Registers the repository with Orca if it is not registered, and sets the Orca base ref to the remote default branch.
 5. Commits the files on the current branch unless `--no-commit`.
