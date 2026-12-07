@@ -6,8 +6,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENABLE="$ROOT/tools/crew64-enable.sh"
 DEFAULTS="$ROOT/config/crew64.defaults.json"
 EXAMPLE="$ROOT/config/examples/orca-solvela.json"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-printf '#!/usr/bin/env bash\necho "{}"\n' > "$TMP/orca-stub"; chmod +x "$TMP/orca-stub"
+TMP="$(mktemp -d)"; trap 'chmod -R u+rwx "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT   # a test makes a directory mode 000
+ORCA_CALLS="$TMP/orca-calls"   # the stub records every call, so a test can prove Orca was not reached
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\necho "{}"\n' "$ORCA_CALLS" > "$TMP/orca-stub"; chmod +x "$TMP/orca-stub"
 export ORCA_CLI_COMMAND="$TMP/orca-stub"
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig"; : > "$GIT_CONFIG_GLOBAL"
 export XDG_CONFIG_HOME="$TMP/xdg"   # the user's own git ignore file must not leak in
@@ -337,9 +338,10 @@ out="$(XDG_CONFIG_HOME="$XM" bash "$ENABLE" "$M2" --config "$EXAMPLE" 2>&1)"; rc
 XB="$TMP/xdg-bad"; machine_default "$XB" "$TMP/bad.json"; BAD_MD="$XB/crew64/crew64.json"
 M3="$TMP/m3"; newrepo "$M3"; mkdir -p "$M3/.claude"; echo '{"permissions": {}}' > "$M3/.claude/settings.json"
 git -C "$M3" add .claude/settings.json && git -C "$M3" commit -q -m settings; head3="$(git -C "$M3" rev-parse HEAD)"
+: > "$ORCA_CALLS"
 out="$(XDG_CONFIG_HOME="$XB" bash "$ENABLE" "$M3" 2>&1)"; rc=$?
 [ "$rc" = 1 ] && case "$out" in *"$BAD_MD failed check"*"version must be 1"*) true;; *) false;; esac && ok "invalid machine default exits 1 naming the file and the problems" || bad "invalid machine default: rc=$rc out=$out"
-[ ! -e "$M3/.claude/crew64.json" ] && [ ! -e "$M3/CLAUDE.md" ] && [ "$(git -C "$M3" rev-parse HEAD)" = "$head3" ] && [ -z "$(git -C "$M3" status --porcelain)" ] && ! git config --global --get-all crew64.trustedRoot | grep -qxF "$(realpath "$M3")" && ok "invalid machine default leaves the repo unchanged and unregistered" || bad "invalid machine default touched the repo: status=$(git -C "$M3" status --porcelain | tr '\n' ' ')"
+[ ! -e "$M3/.claude/crew64.json" ] && [ ! -e "$M3/CLAUDE.md" ] && [ "$(git -C "$M3" rev-parse HEAD)" = "$head3" ] && [ -z "$(git -C "$M3" status --porcelain)" ] && ! git config --global --get-all crew64.trustedRoot | grep -qxF "$(realpath "$M3")" && [ ! -s "$ORCA_CALLS" ] && ok "invalid machine default leaves the repo unchanged and unregistered, and Orca is not called" || bad "invalid machine default touched the repo: status=$(git -C "$M3" status --porcelain | tr '\n' ' ') orca=$(tr '\n' ' ' < "$ORCA_CALLS")"
 # the same bad file is not looked at when the repo already has a config, under either name
 before="$(sha256sum < "$M1/.claude/crew64.json")"
 out="$(XDG_CONFIG_HOME="$XB" bash "$ENABLE" "$M1" 2>&1)"; rc=$?
@@ -347,20 +349,42 @@ out="$(XDG_CONFIG_HOME="$XB" bash "$ENABLE" "$M1" 2>&1)"; rc=$?
 M4="$TMP/m4"; newrepo "$M4"; mkdir -p "$M4/.claude"; cp "$DEFAULTS" "$M4/.claude/ai-dev-system.json"
 out="$(XDG_CONFIG_HOME="$XB" bash "$ENABLE" "$M4" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && cmp -s "$M4/.claude/crew64.json" "$DEFAULTS" && ok "invalid machine default does not block the legacy config rename" || bad "legacy rename with bad machine default: rc=$rc out=$out"
-# a path that is there but is not a readable regular file is an error, never a fall back to the defaults
-refused() { # <label> <config home> <repo>
+# a path that is there but is not a readable regular file, or that cannot be looked up, is an error,
+# never a fall back to the defaults: nothing is written, nothing registered, Orca is not called
+refused() { # <label> <config home> <repo> <expected message>
+  newrepo "$3"; : > "$ORCA_CALLS"
+  out="$(XDG_CONFIG_HOME="$2" bash "$ENABLE" "$3" 2>&1)"; rc=$?
+  [ "$rc" = 1 ] && [ ! -e "$3/.claude" ] && [ ! -e "$3/CLAUDE.md" ] && [ "$(git -C "$3" rev-list --count HEAD)" = 1 ] \
+    && ! git config --global --get-all crew64.trustedRoot | grep -qxF "$(realpath "$3")" && [ ! -s "$ORCA_CALLS" ] \
+    && case "$out" in *"$4"*) true;; *) false;; esac && ok "$1" || bad "$1: rc=$rc orca=$(tr '\n' ' ' < "$ORCA_CALLS") out=$out"
+}
+not_regular() { refused "$1" "$2" "$3" "$2/crew64/crew64.json is not a readable regular file"; }
+mkdir -p "$TMP/xdg-dir/crew64/crew64.json"
+not_regular "a directory as the machine default is refused" "$TMP/xdg-dir" "$TMP/m5"
+mkdir -p "$TMP/xdg-dangling/crew64"; ln -s "$TMP/no-such-file" "$TMP/xdg-dangling/crew64/crew64.json"
+not_regular "a dangling symlink as the machine default is refused" "$TMP/xdg-dangling" "$TMP/m6"
+if [ "$(id -u)" != 0 ]; then   # root reads a mode 000 file and searches a mode 000 directory
+  machine_default "$TMP/xdg-unreadable" "$DEFAULTS"; chmod 000 "$TMP/xdg-unreadable/crew64/crew64.json"
+  not_regular "an unreadable machine default (file mode 000, directory searchable) is refused" "$TMP/xdg-unreadable" "$TMP/m7"
+  # Codex review of f61436c: a valid file in a directory that denies traversal looked absent to [ -e ] and [ -L ]
+  machine_default "$TMP/xdg-noaccess" "$TMP/cfg-machine.json"; chmod 000 "$TMP/xdg-noaccess/crew64"
+  refused "a machine default whose directory denies traversal is refused, naming the path and the reason" "$TMP/xdg-noaccess" "$TMP/m9" \
+    "machine default $TMP/xdg-noaccess/crew64/crew64.json cannot be looked up: Permission denied"
+  chmod 755 "$TMP/xdg-noaccess/crew64"
+else
+  ok "unreadable and untraversable machine defaults (skipped: root)"
+fi
+# only a genuine absence means no machine default: the shipped defaults are written, as without one
+defaulted() { # <label> <config home> <repo>
   newrepo "$3"
   out="$(XDG_CONFIG_HOME="$2" bash "$ENABLE" "$3" 2>&1)"; rc=$?
-  [ "$rc" = 1 ] && [ ! -e "$3/.claude" ] && case "$out" in *"$2/crew64/crew64.json is not a readable regular file"*) true;; *) false;; esac && ok "$1" || bad "$1: rc=$rc out=$out"
+  [ "$rc" = 0 ] && cmp -s "$3/.claude/crew64.json" "$DEFAULTS" && case "$out" in *"config: written from defaults"*) true;; *) false;; esac && ok "$1" || bad "$1: rc=$rc out=$out"
 }
-mkdir -p "$TMP/xdg-dir/crew64/crew64.json"
-refused "a directory as the machine default is refused" "$TMP/xdg-dir" "$TMP/m5"
-mkdir -p "$TMP/xdg-dangling/crew64"; ln -s "$TMP/no-such-file" "$TMP/xdg-dangling/crew64/crew64.json"
-refused "a dangling symlink as the machine default is refused" "$TMP/xdg-dangling" "$TMP/m6"
-if [ "$(id -u)" != 0 ]; then   # root reads a mode 000 file
-  machine_default "$TMP/xdg-unreadable" "$DEFAULTS"; chmod 000 "$TMP/xdg-unreadable/crew64/crew64.json"
-  refused "an unreadable machine default is refused" "$TMP/xdg-unreadable" "$TMP/m7"
-fi
+defaulted "no config home at all: the shipped defaults are written" "$TMP/xdg-none" "$TMP/m10"
+mkdir -p "$TMP/xdg-nofile/crew64"
+defaulted "a crew64 directory without crew64.json: the shipped defaults are written" "$TMP/xdg-nofile" "$TMP/m11"
+mkdir -p "$TMP/xdg-filecomp"; : > "$TMP/xdg-filecomp/crew64"
+defaulted "a crew64 path that is a file, not a directory: the shipped defaults are written" "$TMP/xdg-filecomp" "$TMP/m12"
 # XDG_CONFIG_HOME unset: $HOME/.config is the config home
 HM="$TMP/home-machine"; machine_default "$HM/.config" "$TMP/cfg-machine.json"
 M8="$TMP/m8"; newrepo "$M8"
