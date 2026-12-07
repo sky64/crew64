@@ -20,7 +20,13 @@
   },
   "platform": {
     "kind": "orca",
-    "hosts": {},
+    "hosts": {
+      "home-office-omarchy": {
+        "hostnames": ["omarchy"],
+        "deepseek_agent": "dsh-tui",
+        "dsh_profiles": {"0": "1-DeepSeek64", "1": "2-DeepSeek64"}
+      }
+    },
     "worktree_root": "~/orca/workspaces"
   },
   "gateway": {
