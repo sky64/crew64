@@ -4,8 +4,14 @@
 #
 # Run by path from a human or unharnessed session (the orchestrator guard
 # would deny its writes). Steps: merge the plugin into .claude/settings.json;
-# write .claude/crew64.json from config/crew64.defaults.json or
-# from --config (validated first; an existing file is never overwritten); add
+# write .claude/crew64.json (an existing file is never overwritten) from the
+# first of: --config; the per-machine default
+# ${XDG_CONFIG_HOME:-$HOME/.config}/crew64/crew64.json, when it exists;
+# config/crew64.defaults.json. A source other than the shipped file is
+# validated first, and a bad one stops the run, never falls back; so does a
+# machine default that cannot be looked up (a permission error, not absence).
+# The machine default is owner-controlled trusted input, validated for shape
+# only. Then add
 # the orchestrator line to CLAUDE.md; register the repo with Orca and set its
 # base ref; list the Orca worktree directory in the untracked
 # .claude/settings.local.json (features.native_worktree_access); commit the three files unless --no-commit. Also installs or
@@ -43,11 +49,42 @@ fi
 repo="$(realpath "$toplevel")"
 echo "target: $repo"
 
-# 0. Validate a prepared config before touching anything.
+# 0. Validate a prepared config before touching anything. Without --config the
+# per-machine default stands in, but it is looked at only when a config will be
+# written: a repo that has one (or a legacy one that 1b renames) must not fail
+# over a file it will not use. [ -e ] cannot tell a missing file from one behind
+# a directory that denies traversal, so a stat decides: only "no such file" or
+# "not a directory" on the path means no machine default; any other lookup
+# error, a dangling symlink, a non-regular or an unreadable file stops the run.
+config_label="--config"
+machine_config="${XDG_CONFIG_HOME:-$HOME/.config}/crew64/crew64.json"
+if [ -z "$config_src" ] && [ ! -e "$repo/.claude/crew64.json" ] && [ ! -e "$repo/.claude/ai-dev-system.json" ]; then
+  machine_state="$(python3 -I - "$machine_config" <<'PY'
+import os, stat, sys
+path = sys.argv[1]
+try:
+    os.lstat(path)
+except (FileNotFoundError, NotADirectoryError):
+    print("absent"); sys.exit(0)
+except OSError as e:
+    sys.exit(f"crew64-enable: machine default {path} cannot be looked up: {e.strerror}")
+try:
+    regular = stat.S_ISREG(os.stat(path).st_mode)
+except OSError:
+    regular = False
+if not regular or not os.access(path, os.R_OK):
+    sys.exit(f"crew64-enable: machine default {path} is not a readable regular file")
+print("present")
+PY
+)" || exit 1
+  if [ "$machine_state" = present ]; then
+    config_src="$machine_config"; config_label="machine default $machine_config"
+  fi
+fi
 if [ -n "$config_src" ]; then
   config_src="$(cd "$(dirname "$config_src")" && pwd)/$(basename "$config_src")"
   if ! problems="$(python3 -I "$reader" check "$config_src")"; then
-    echo "crew64-enable: --config failed check:" >&2
+    echo "crew64-enable: $config_label failed check:" >&2
     printf '%s\n' "$problems" >&2
     exit 1
   fi
