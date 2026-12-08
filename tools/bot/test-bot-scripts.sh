@@ -240,6 +240,36 @@ refuses_saying "a SHA mismatch" "SHA mismatch" sky64/crew64 "$SHA" --review-file
 case "$out" in *"$OTHER"*"$SHA"*) ok "  the mismatch message names both SHAs";; *) bad "mismatch message: $out";; esac
 review mismatchf.txt "VERDICT: FINDINGS $OTHER\n"
 refuses "a FINDINGS verdict for another SHA" sky64/crew64 "$SHA" --review-file "$TMP/mismatchf.txt" d
+
+# Bash `read` drops NUL bytes, so each of these read as a clean verdict before the
+# NUL check (Codex review of 49b2d7a). Written with printf octal escapes.
+has_nul() { [ "$(LC_ALL=C wc -c < "$1")" -ne "$(LC_ALL=C tr -d '\000' < "$1" | LC_ALL=C wc -c)" ]; }
+printf 'VERDICT: CL\000EAN %s\n' "$SHA" > "$TMP/nul-word.txt"
+printf 'review text\nVERDICT: CLEAN %s\n\000\n' "$SHA" > "$TMP/nul-line.txt"
+printf 'VERDICT: CLEAN %s\000%s\n' "${SHA:0:20}" "${SHA:20}" > "$TMP/nul-sha.txt"
+for f in nul-word nul-line nul-sha; do has_nul "$TMP/$f.txt" || bad "fixture $f.txt has no NUL byte"; done
+refuses_saying "a NUL inside the verdict word (CL<NUL>EAN)" "contains NUL bytes" sky64/crew64 "$SHA" --review-file "$TMP/nul-word.txt" d
+refuses_saying "a valid verdict followed by a NUL-only last line" "contains NUL bytes" sky64/crew64 "$SHA" --review-file "$TMP/nul-line.txt" d
+refuses_saying "a NUL inside the verdict SHA" "contains NUL bytes" sky64/crew64 "$SHA" --review-file "$TMP/nul-sha.txt" d
+
+# Only space, tab and CR count as blank, in every locale: a last line holding only a
+# vertical tab, a form feed, U+3000 or U+2028 is a non-empty line, not a verdict.
+# The UTF-8 cases run under a UTF-8 locale, where [:space:] includes U+3000 and
+# U+2028 and [0-9a-f] matches letters such as "à" (en_US.UTF-8).
+U8=""; AVAIL="$(locale -a 2>/dev/null || true)"   # en_US first: C.UTF-8 ranges are by code point
+for l in en_US.utf8 en_US.UTF-8 C.utf8 C.UTF-8; do printf '%s\n' "$AVAIL" | grep -qx "$l" && { U8="$l"; break; }; done
+rs_u8() { if [ -n "$U8" ]; then LC_ALL="$U8" refuses "$@"; else ok "skipped (no UTF-8 locale): $1"; fi; }
+printf 'VERDICT: CLEAN %s\n\v\n' "$SHA" > "$TMP/vt-line.txt"
+refuses_saying "a verdict followed by a vertical-tab-only line" "no verdict line" sky64/crew64 "$SHA" --review-file "$TMP/vt-line.txt" d
+printf 'VERDICT: CLEAN %s\n\f\n' "$SHA" > "$TMP/ff-line.txt"
+refuses_saying "a verdict followed by a form-feed-only line" "no verdict line" sky64/crew64 "$SHA" --review-file "$TMP/ff-line.txt" d
+printf 'VERDICT: CLEAN %s\n\343\200\200\n' "$SHA" > "$TMP/ideo-line.txt"
+rs_u8 "a verdict followed by a U+3000-only line (UTF-8 locale)" sky64/crew64 "$SHA" --review-file "$TMP/ideo-line.txt" d
+printf 'VERDICT: CLEAN %s\n\342\200\250\n' "$SHA" > "$TMP/lsep-line.txt"
+rs_u8 "a verdict followed by a U+2028-only line (UTF-8 locale)" sky64/crew64 "$SHA" --review-file "$TMP/lsep-line.txt" d
+ASHA="${SHA:0:38}"$'\303\240'"${SHA:39}"   # 40 characters, one of them U+00E0
+printf 'VERDICT: CLEAN %s\n' "$ASHA" > "$TMP/accent-sha.txt"
+rs_u8 "a head SHA and verdict SHA with a non-ASCII letter (UTF-8 locale)" sky64/crew64 "$ASHA" --review-file "$TMP/accent-sha.txt" d
 refuses_saying "a missing review file" "cannot read the review file" sky64/crew64 "$SHA" --review-file "$TMP/does-not-exist.txt" d
 refuses "a directory as the review file" sky64/crew64 "$SHA" --review-file "$TMP" d
 review unreadable.txt "VERDICT: CLEAN $SHA\n"; chmod 000 "$TMP/unreadable.txt"
