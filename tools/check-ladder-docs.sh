@@ -384,6 +384,14 @@ forbid .github/workflows/ci.yml "done < <(git ls-files tools)"
 need .github/workflows/ci.yml "contents: read"
 need .github/workflows/ci.yml "claude plugin validate ."
 need tools/bot/review-status.sh "context=codex-review"
+# Field report 2026-12-08 (fix A): the verdict is read mechanically from the review file.
+need tools/bot/review-status.sh "--review-file"
+need tools/bot/review-status.sh '^VERDICT:\ (CLEAN|FINDINGS)\ ([0-9a-f]{40})$'
+need skills/orchestrator/SKILL.md "--review-file <that file>"
+need skills/orchestrator/SKILL.md "never record \`clean\` by reading the review's prose"
+need skills/orchestrator/SKILL.md "in the body of its \`worker_done\` message"
+need AGENTS.md "review-status.sh --review-file"
+need docs/12-orca-setup.md "--review-file"
 need .claude/crew64.json '"bot_identity": true'
 
 # Decision 0005: the defaults file validates, and every model id it ships

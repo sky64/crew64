@@ -180,42 +180,105 @@ case "$out" in *"username=B"*password=tok-1*) ok "repo-local name is ignored by 
 
 # 9. review-status.sh (decision 0011): the Codex verdict as a commit status on one SHA,
 # through a stubbed gh-bot that records its arguments and answers like the API.
-RS="$BOT/review-status.sh"; SHA="0123456789abcdef0123456789abcdef01234567"
+# A review's verdict comes only from the last line of the review file (--review-file);
+# a positional clean is only for "no review required: <reason>".
+RS="$BOT/review-status.sh"; SHA="0123456789abcdef0123456789abcdef01234567"; OTHER="89abcdef0123456789abcdef0123456789abcdef"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/gh-bot.args"\nfor a in "$@"; do case "$a" in state=*) echo "${a#state=}";; esac; done\n' "$TMP" > "$TMP/gh-bot-stub"; chmod +x "$TMP/gh-bot-stub"
 rs() { rm -f "$TMP/gh-bot.args"; out="$(GH_BOT="$TMP/gh-bot-stub" "$RS" "$@" 2>&1)"; rc=$?; }
-rs sky64/crew64 "$SHA" clean "codex review clean at $SHA"
-[ "$rc" = 0 ] && [ "$out" = success ] && ok "review-status clean → success, prints the API state" || bad "clean: rc=$rc out=$out"
-args="$(cat "$TMP/gh-bot.args" 2>/dev/null)"
-[ "$(sed -n 1p "$TMP/gh-bot.args")" = api ] && grep -qx -- "repos/sky64/crew64/statuses/$SHA" "$TMP/gh-bot.args" && grep -qx -- "--method" "$TMP/gh-bot.args" && grep -qx POST "$TMP/gh-bot.args" \
-  && grep -qx context=codex-review "$TMP/gh-bot.args" && grep -qx state=success "$TMP/gh-bot.args" && grep -qx "description=codex review clean at $SHA" "$TMP/gh-bot.args" \
-  && ok "review-status posts context codex-review to repos/<owner/repo>/statuses/<sha>" || bad "endpoint/fields: $(echo "$args" | tr '\n' ' ')"
-rs sky64/crew64 "$SHA" findings "2 blockers"
-[ "$rc" = 0 ] && [ "$out" = failure ] && grep -qx state=failure "$TMP/gh-bot.args" && ok "review-status findings → failure" || bad "findings: rc=$rc out=$out"
-rs sky64/crew64 "$SHA" clean "no review required: docs-only native diff"
-[ "$rc" = 0 ] && grep -qx "description=no review required: docs-only native diff" "$TMP/gh-bot.args" && ok "review-status records the no-review-required description" || bad "no review: rc=$rc out=$out"
+review() { printf '%b' "$2" > "$TMP/$1"; }   # name, content (printf %b escapes)
 refuses() { # label args... : exit 2 and gh-bot never called
   local label="$1"; shift; rs "$@"
   [ "$rc" = 2 ] && [ ! -e "$TMP/gh-bot.args" ] && ok "review-status refuses $label, gh-bot not called" || bad "$label: rc=$rc out=$out called=$([ -e "$TMP/gh-bot.args" ] && echo yes)"
 }
-refuses "a short SHA" sky64/crew64 0123456 clean d
-refuses "a 39-character SHA" sky64/crew64 "${SHA%?}" clean d
-refuses "a 41-character SHA" sky64/crew64 "${SHA}0" clean d
-refuses "an uppercase SHA" sky64/crew64 "$(printf %s "$SHA" | tr a-f A-F)" clean d
-refuses "a branch name as SHA" sky64/crew64 main clean d
-refuses "a SHA with a trailing newline" sky64/crew64 "$SHA"$'\n' clean d
+refuses_saying() { # label needle args... : as refuses, and the message names needle
+  local label="$1" needle="$2"; shift 2; refuses "$label" "$@"
+  case "$out" in *"$needle"*) ok "  the refusal says: $needle";; *) bad "$label: message lacks '$needle': $out";; esac
+}
+
+review clean.txt "Findings\n- follow-up: tidy the usage text (tools/x.sh:3)\n\nVERDICT: CLEAN $SHA\n"
+rs sky64/crew64 "$SHA" --review-file "$TMP/clean.txt" "codex review clean at $SHA"
+[ "$rc" = 0 ] && [ "$out" = success ] && ok "review-status --review-file CLEAN → success, prints the API state" || bad "clean file: rc=$rc out=$out"
+args="$(cat "$TMP/gh-bot.args" 2>/dev/null)"
+[ "$(sed -n 1p "$TMP/gh-bot.args")" = api ] && grep -qx -- "repos/sky64/crew64/statuses/$SHA" "$TMP/gh-bot.args" && grep -qx -- "--method" "$TMP/gh-bot.args" && grep -qx POST "$TMP/gh-bot.args" \
+  && grep -qx context=codex-review "$TMP/gh-bot.args" && grep -qx state=success "$TMP/gh-bot.args" && grep -qx "description=codex review clean at $SHA" "$TMP/gh-bot.args" \
+  && ok "review-status posts context codex-review to repos/<owner/repo>/statuses/<sha>" || bad "endpoint/fields: $(echo "$args" | tr '\n' ' ')"
+review findings.txt "- blocker: wrong exit code (a.sh:9)\nVERDICT: FINDINGS $SHA\n"
+rs sky64/crew64 "$SHA" --review-file "$TMP/findings.txt" "1 blocker"
+[ "$rc" = 0 ] && [ "$out" = failure ] && grep -qx state=failure "$TMP/gh-bot.args" && ok "review-status --review-file FINDINGS → failure" || bad "findings file: rc=$rc out=$out"
+review trailing.txt "review text\nVERDICT: CLEAN $SHA   \n\n  \n\n"
+rs sky64/crew64 "$SHA" --review-file "$TMP/trailing.txt" d
+[ "$rc" = 0 ] && [ "$out" = success ] && ok "review-status ignores trailing blank lines and trailing spaces" || bad "trailing: rc=$rc out=$out"
+review crlf.txt "review text\r\nVERDICT: CLEAN $SHA\r\n"
+rs sky64/crew64 "$SHA" --review-file "$TMP/crlf.txt" d
+[ "$rc" = 0 ] && [ "$out" = success ] && ok "review-status accepts CRLF line endings" || bad "crlf: rc=$rc out=$out"
+review nonl.txt "review text\nVERDICT: FINDINGS $SHA"
+rs sky64/crew64 "$SHA" --review-file "$TMP/nonl.txt" d
+[ "$rc" = 0 ] && [ "$out" = failure ] && ok "review-status reads a last line without a final newline" || bad "no final newline: rc=$rc out=$out"
+
+review prose.txt "I found no blockers. The change looks good to merge.\n"
+refuses_saying "a review with no verdict line" "no verdict line" sky64/crew64 "$SHA" --review-file "$TMP/prose.txt" d
+review noblock.txt "Findings: none.\nno blockers\n"
+refuses_saying "a 'no blockers' text without the contract line" "no verdict line" sky64/crew64 "$SHA" --review-file "$TMP/noblock.txt" d
+review notlast.txt "VERDICT: CLEAN $SHA\n\nOne more note after the verdict.\n"
+refuses_saying "a verdict line that is not the last line" "no verdict line" sky64/crew64 "$SHA" --review-file "$TMP/notlast.txt" d
+review empty.txt ""
+refuses "an empty review file" sky64/crew64 "$SHA" --review-file "$TMP/empty.txt" d
+review lower.txt "verdict: clean $SHA\n"
+refuses "a lowercase verdict word line" sky64/crew64 "$SHA" --review-file "$TMP/lower.txt" d
+review lowerword.txt "VERDICT: clean $SHA\n"
+refuses_saying "a lowercase CLEAN" "malformed verdict line" sky64/crew64 "$SHA" --review-file "$TMP/lowerword.txt" d
+review uppersha.txt "VERDICT: CLEAN $(printf %s "$SHA" | tr a-f A-F)\n"
+refuses_saying "an uppercase SHA in the verdict line" "malformed verdict line" sky64/crew64 "$SHA" --review-file "$TMP/uppersha.txt" d
+review shortsha.txt "VERDICT: CLEAN ${SHA:0:7}\n"
+refuses_saying "a short SHA in the verdict line" "malformed verdict line" sky64/crew64 "$SHA" --review-file "$TMP/shortsha.txt" d
+review extra.txt "VERDICT: CLEAN $SHA (follow-ups listed above)\n"
+refuses_saying "text after the SHA" "malformed verdict line" sky64/crew64 "$SHA" --review-file "$TMP/extra.txt" d
+review approved.txt "VERDICT: APPROVED $SHA\n"
+refuses_saying "an unknown verdict word" "malformed verdict line" sky64/crew64 "$SHA" --review-file "$TMP/approved.txt" d
+review mismatch.txt "VERDICT: CLEAN $OTHER\n"
+refuses_saying "a SHA mismatch" "SHA mismatch" sky64/crew64 "$SHA" --review-file "$TMP/mismatch.txt" d
+case "$out" in *"$OTHER"*"$SHA"*) ok "  the mismatch message names both SHAs";; *) bad "mismatch message: $out";; esac
+review mismatchf.txt "VERDICT: FINDINGS $OTHER\n"
+refuses "a FINDINGS verdict for another SHA" sky64/crew64 "$SHA" --review-file "$TMP/mismatchf.txt" d
+refuses_saying "a missing review file" "cannot read the review file" sky64/crew64 "$SHA" --review-file "$TMP/does-not-exist.txt" d
+refuses "a directory as the review file" sky64/crew64 "$SHA" --review-file "$TMP" d
+review unreadable.txt "VERDICT: CLEAN $SHA\n"; chmod 000 "$TMP/unreadable.txt"
+if [ -r "$TMP/unreadable.txt" ]; then ok "unreadable file case skipped (running as root)"; else refuses "an unreadable review file" sky64/crew64 "$SHA" --review-file "$TMP/unreadable.txt" d; fi
+chmod 600 "$TMP/unreadable.txt"
+refuses "--review-file without a description" sky64/crew64 "$SHA" --review-file "$TMP/clean.txt"
+refuses "--review-file with an extra argument" sky64/crew64 "$SHA" --review-file "$TMP/clean.txt" d extra
+refuses "--review-file with a description over 140 characters" sky64/crew64 "$SHA" --review-file "$TMP/clean.txt" "$(printf 'x%.0s' $(seq 141))"
+
+# positional form: findings always, clean only for "no review required: "
+rs sky64/crew64 "$SHA" findings "2 blockers"
+[ "$rc" = 0 ] && [ "$out" = failure ] && grep -qx state=failure "$TMP/gh-bot.args" && ok "review-status positional findings → failure" || bad "findings: rc=$rc out=$out"
+rs sky64/crew64 "$SHA" clean "no review required: docs-only native diff"
+[ "$rc" = 0 ] && [ "$out" = success ] && grep -qx "description=no review required: docs-only native diff" "$TMP/gh-bot.args" && ok "review-status positional clean with 'no review required: ' → success" || bad "no review: rc=$rc out=$out"
+refuses_saying "a positional clean for a review" "--review-file" sky64/crew64 "$SHA" clean "codex review clean at $SHA"
+refuses "a positional clean whose prefix is not at the start" sky64/crew64 "$SHA" clean "trivial; no review required: typo"
+refuses "a positional clean with the prefix in another case" sky64/crew64 "$SHA" clean "No review required: typo"
+
+# validations shared by both forms
+refuses "a short SHA" sky64/crew64 0123456 findings d
+refuses "a 39-character SHA" sky64/crew64 "${SHA%?}" findings d
+refuses "a 41-character SHA" sky64/crew64 "${SHA}0" findings d
+refuses "an uppercase SHA" sky64/crew64 "$(printf %s "$SHA" | tr a-f A-F)" findings d
+refuses "a branch name as SHA" sky64/crew64 main findings d
+refuses "a SHA with a trailing newline" sky64/crew64 "$SHA"$'\n' findings d
 refuses "an unknown verdict" sky64/crew64 "$SHA" approved d
 refuses "an empty verdict" sky64/crew64 "$SHA" "" d
-refuses "a repo without owner" crew64 "$SHA" clean d
-refuses "a repo with a path climb" "sky64/crew64/../x" "$SHA" clean d
-refuses "a repo part that is .." "sky64/.." "$SHA" clean d
-refuses "an owner that is ." "./crew64" "$SHA" clean d
-refuses "an empty description" sky64/crew64 "$SHA" clean ""
-refuses "a multi-line description" sky64/crew64 "$SHA" clean $'line one\nline two'
-refuses "a description over 140 characters" sky64/crew64 "$SHA" clean "$(printf 'x%.0s' $(seq 141))"
-refuses "three arguments" sky64/crew64 "$SHA" clean
-refuses "five arguments" sky64/crew64 "$SHA" clean d extra
+refuses "a repo without owner" crew64 "$SHA" findings d
+refuses "a repo with a path climb" "sky64/crew64/../x" "$SHA" findings d
+refuses "a repo part that is .." "sky64/.." "$SHA" findings d
+refuses "an owner that is ." "./crew64" "$SHA" findings d
+refuses "an empty description" sky64/crew64 "$SHA" findings ""
+refuses "a multi-line description" sky64/crew64 "$SHA" findings $'line one\nline two'
+refuses "a description over 140 characters" sky64/crew64 "$SHA" findings "$(printf 'x%.0s' $(seq 141))"
+refuses "three arguments" sky64/crew64 "$SHA" findings
+refuses "five positional arguments" sky64/crew64 "$SHA" findings d extra
+refuses "a bad SHA with a valid review file" sky64/crew64 main --review-file "$TMP/clean.txt" d
 printf '#!/usr/bin/env bash\necho "HTTP 422" >&2; exit 1\n' > "$TMP/gh-bot-fail"; chmod +x "$TMP/gh-bot-fail"
-out="$(GH_BOT="$TMP/gh-bot-fail" "$RS" sky64/crew64 "$SHA" clean d 2>&1)"; rc=$?
+out="$(GH_BOT="$TMP/gh-bot-fail" "$RS" sky64/crew64 "$SHA" --review-file "$TMP/clean.txt" d 2>&1)"; rc=$?
 [ "$rc" != 0 ] && ok "review-status fails when the API call fails" || bad "api failure: rc=$rc out=$out"
 
 exit $fail
