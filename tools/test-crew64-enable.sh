@@ -391,4 +391,99 @@ M8="$TMP/m8"; newrepo "$M8"
 out="$(env -u XDG_CONFIG_HOME HOME="$HM" bash "$ENABLE" "$M8" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && cmp -s "$M8/.claude/crew64.json" "$HM/.config/crew64/crew64.json" && case "$out" in *"config: written from $HM/.config/crew64/crew64.json"*) true;; *) false;; esac && ok "XDG_CONFIG_HOME unset: the default under HOME/.config is used" || bad "HOME fallback: rc=$rc out=$out"
 
+# 8. CI starter workflow (decision 0011: the merge gate needs a green check
+# named ci).
+# (a) a first enable with no workflows writes both files and commits them; with
+# origin/HEAD → trunk the placeholder resolves to trunk.
+C1="$TMP/c1"; newrepo "$C1"; git -C "$C1" branch -m main
+git -C "$C1" update-ref refs/remotes/origin/trunk refs/heads/main
+git -C "$C1" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
+out="$(bash "$ENABLE" "$C1" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && grep -qF 'branches: ["trunk"]' "$C1/.github/workflows/ci.yml" && [ -x "$C1/.github/ci.sh" ] && case "$out" in *"ci: added .github/workflows/ci.yml and .github/ci.sh"*) true;; *) false;; esac && git -C "$C1" ls-files --error-unmatch .github/workflows/ci.yml .github/ci.sh >/dev/null 2>&1 && git -C "$C1" show --name-only --format= HEAD | grep -qx '.github/workflows/ci.yml' && ok "(a) first enable with origin/HEAD → trunk: both files written with the branch substituted and committed" || bad "(a) trunk: rc=$rc out=$(printf '%s' "$out" | grep 'ci:' | tr '\n' ' ') branches=$(grep branches "$C1/.github/workflows/ci.yml" 2>/dev/null)"
+# (b) ci.sh is executable in the commit
+[ "$(git -C "$C1" ls-files -s .github/ci.sh | awk '{print $1}')" = 100755 ] && ok "(b) ci.sh is committed with mode 100755" || bad "(b) mode: $(git -C "$C1" ls-files -s .github/ci.sh)"
+# (a, no remote) the placeholder resolves to the current branch
+C2="$TMP/c2"; newrepo "$C2"; git -C "$C2" branch -m main
+out="$(bash "$ENABLE" "$C2" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && grep -qF 'branches: ["main"]' "$C2/.github/workflows/ci.yml" && ok "(a) no remote: the placeholder resolves to the current branch" || bad "(a) current branch: rc=$rc branches=$(grep branches "$C2/.github/workflows/ci.yml" 2>/dev/null)"
+# (a, punctuation) legal branch names with a comma, # and + each stay one
+# double-quoted filter; + is backslash-escaped for GitHub's glob syntax. The
+# raw line is checked always; with PyYAML the parsed list is checked too.
+has_yaml=0; python3 -c 'import yaml' 2>/dev/null && has_yaml=1
+for case_ in 'release,stable|"release,stable"|release,stable' 'c++#1|"c\\+\\+#1"|c\+\+#1'; do
+  br="${case_%%|*}"; rest="${case_#*|}"; want_line="    branches: [${rest%%|*}]"; want_item="${rest#*|}"
+  Cp="$TMP/cp-$(printf '%s' "$br" | tr -c 'a-z0-9' '_')"; newrepo "$Cp"; git -C "$Cp" branch -m main
+  git -C "$Cp" update-ref "refs/remotes/origin/$br" refs/heads/main
+  git -C "$Cp" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$br"
+  out="$(bash "$ENABLE" "$Cp" 2>&1)"; rc=$?
+  line="$(grep -E '^    branches: ' "$Cp/.github/workflows/ci.yml" 2>/dev/null)"
+  parsed="(PyYAML absent)"
+  [ "$has_yaml" = 0 ] || parsed="$(python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])); b=d[True]["push"]["branches"]; print(len(b), b[0])' "$Cp/.github/workflows/ci.yml" 2>&1)"
+  [ "$rc" = 0 ] && [ "$line" = "$want_line" ] && { [ "$has_yaml" = 0 ] || [ "$parsed" = "1 $want_item" ]; } && ok "(a) branch '$br': one quoted, glob-escaped filter ($line; parsed: $parsed)" || bad "(a) branch '$br': rc=$rc line=$line want=$want_line parsed=$parsed"
+done
+# (c) a re-run on an enabled repository with no workflows adds nothing and
+# prints the already-enabled line
+C3="$TMP/c3"; newrepo "$C3"; mkdir -p "$C3/.claude"; cp "$DEFAULTS" "$C3/.claude/crew64.json"
+printf '{\n    "enabledPlugins": {\n        "crew64@crew64": true\n    },\n    "extraKnownMarketplaces": {\n        "crew64": {\n            "source": {\n                "source": "github",\n                "repo": "sky64/crew64"\n            }\n        }\n    }\n}\n' > "$C3/.claude/settings.json"
+ENABLE_LINE="${OLD_LINE%The orchestrator does not write or commit.}$NEW_TAIL"
+printf '%s\n' "$ENABLE_LINE" > "$C3/CLAUDE.md"
+git -C "$C3" add .claude/crew64.json .claude/settings.json CLAUDE.md && git -C "$C3" commit -q -m pre
+n1="$(git -C "$C3" rev-list --count HEAD)"
+out="$(bash "$ENABLE" "$C3" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ ! -e "$C3/.github" ] && [ "$(git -C "$C3" rev-list --count HEAD)" = "$n1" ] && [ -z "$(git -C "$C3" status --porcelain)" ] && case "$out" in *"ci: not added (repository was already enabled; pass --ci to add)"*) true;; *) false;; esac && ok "(c) a re-run on an enabled repo with no workflows adds nothing and says already enabled" || bad "(c): rc=$rc out=$(printf '%s' "$out" | grep 'ci:') n1=$n1 n2=$(git -C "$C3" rev-list --count HEAD) status=$(git -C "$C3" status --porcelain | tr '\n' ' ')"
+# (d) --ci on an already-enabled repository adds them
+out="$(bash "$ENABLE" "$C3" --ci 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ -f "$C3/.github/workflows/ci.yml" ] && [ -x "$C3/.github/ci.sh" ] && case "$out" in *"ci: added .github/workflows/ci.yml and .github/ci.sh"*) true;; *) false;; esac && git -C "$C3" ls-files --error-unmatch .github/workflows/ci.yml .github/ci.sh >/dev/null 2>&1 && ok "(d) --ci on an already-enabled repo adds and commits both files" || bad "(d): rc=$rc out=$(printf '%s' "$out" | grep 'ci:')"
+# (e) an existing workflow: no files added; without a ci job the note prints,
+# with a ci job the branch-protection hint prints instead
+C4="$TMP/c4"; newrepo "$C4"; mkdir -p "$C4/.github/workflows"
+printf 'name: lint\non: [push]\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps: []\n' > "$C4/.github/workflows/lint.yml"
+out="$(bash "$ENABLE" "$C4" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ ! -e "$C4/.github/workflows/ci.yml" ] && [ ! -e "$C4/.github/ci.sh" ] && case "$out" in *"ci: existing workflows found; none added"*) true;; *) false;; esac && case "$out" in *"needs a check named ci"*) true;; *) false;; esac && ! case "$out" in *"gh api -X PUT"*) true;; *) false;; esac && ok "(e) existing workflow without a ci job: nothing added, note printed, no hint" || bad "(e) no ci job: rc=$rc out=$(printf '%s' "$out" | grep -E 'ci:|gh api')"
+C5="$TMP/c5"; newrepo "$C5"; git -C "$C5" branch -m main; git -C "$C5" remote add origin git@github.com:o/r.git
+mkdir -p "$C5/.github/workflows"
+printf 'name: ci\non: [push]\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    steps: []\n' > "$C5/.github/workflows/ci.yaml"
+out="$(bash "$ENABLE" "$C5" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && case "$out" in *"ci: existing workflows found; none added"*) true;; *) false;; esac && ! case "$out" in *"needs a check named ci"*) true;; *) false;; esac && case "$out" in *"gh api -X PUT repos/o/r/branches/main/protection"*) true;; *) false;; esac && ok "(e) existing workflow with a ci job: no note, the branch-protection hint prints" || bad "(e) ci job: rc=$rc out=$(printf '%s' "$out" | grep -E 'ci:|gh api')"
+# (f) an existing .github/ci.sh is not overwritten
+C6="$TMP/c6"; newrepo "$C6"; mkdir -p "$C6/.github"
+printf '#!/usr/bin/env bash\n# keep me\n' > "$C6/.github/ci.sh"
+out="$(bash "$ENABLE" "$C6" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && grep -qF '# keep me' "$C6/.github/ci.sh" && [ -f "$C6/.github/workflows/ci.yml" ] && case "$out" in *"ci: .github/ci.sh already exists; left unchanged"*) true;; *) false;; esac && ok "(f) an existing .github/ci.sh is not overwritten and is reported" || bad "(f): rc=$rc ci_sh=$(cat "$C6/.github/ci.sh" 2>/dev/null) out=$(printf '%s' "$out" | grep 'ci:')"
+# (g) --no-ci skips the step
+C7="$TMP/c7"; newrepo "$C7"
+out="$(bash "$ENABLE" "$C7" --no-ci 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ ! -e "$C7/.github" ] && case "$out" in *"ci: skipped (--no-ci)"*) true;; *) false;; esac && ok "(g) --no-ci skips the CI step" || bad "(g): rc=$rc out=$(printf '%s' "$out" | grep 'ci:')"
+# (h) owner/repo parsing for SSH, HTTPS and non-GitHub origin URLs
+C8a="$TMP/c8a"; newrepo "$C8a"; git -C "$C8a" branch -m main; git -C "$C8a" remote add origin git@github.com:o/r.git
+out="$(bash "$ENABLE" "$C8a" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && case "$out" in *"gh api -X PUT repos/o/r/branches/main/protection"*) true;; *) false;; esac && ! case "$out" in *"repos/o/r.git/"*) true;; *) false;; esac && ok "(h) SSH github URL: owner/repo parsed, .git stripped" || bad "(h) ssh: rc=$rc out=$(printf '%s' "$out" | grep 'gh api')"
+C8b="$TMP/c8b"; newrepo "$C8b"; git -C "$C8b" branch -m main; git -C "$C8b" remote add origin https://github.com/o/r
+out="$(bash "$ENABLE" "$C8b" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && case "$out" in *"gh api -X PUT repos/o/r/branches/main/protection"*) true;; *) false;; esac && ok "(h) HTTPS github URL: owner/repo parsed" || bad "(h) https: rc=$rc out=$(printf '%s' "$out" | grep 'gh api')"
+# ssh:// forms and trailing slashes (with and without .git)
+n=0
+for url in ssh://git@github.com/o/r.git ssh://github.com/o/r.git ssh://git@github.com/o/r https://github.com/o/r/ https://github.com/o/r.git/ git@github.com:o/r.git/; do
+  n=$((n + 1)); Cu="$TMP/c8u$n"; newrepo "$Cu"; git -C "$Cu" branch -m main; git -C "$Cu" remote add origin "$url"
+  out="$(bash "$ENABLE" "$Cu" 2>&1)"; rc=$?
+  [ "$rc" = 0 ] && case "$out" in *"gh api -X PUT repos/o/r/branches/main/protection"*) true;; *) false;; esac && ! case "$out" in *"No github.com remote"*) true;; *) false;; esac && ok "(h) $url: owner/repo parsed as o/r" || bad "(h) $url: rc=$rc out=$(printf '%s' "$out" | grep -E 'gh api|github.com remote')"
+done
+C8c="$TMP/c8c"; newrepo "$C8c"; git -C "$C8c" branch -m main; git -C "$C8c" remote add origin https://gitlab.com/o/r
+out="$(bash "$ENABLE" "$C8c" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && case "$out" in *"gh api -X PUT repos/<owner>/<repo>/branches/main/protection"*) true;; *) false;; esac && case "$out" in *"No github.com remote named origin was found"*) true;; *) false;; esac && ok "(h) non-GitHub URL: literal placeholder and the no-remote note" || bad "(h) non-github: rc=$rc out=$(printf '%s' "$out" | grep -E 'gh api|github.com remote')"
+# (i) a gh stub placed first on PATH is never called
+mkdir -p "$TMP/ghbin"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$TMP/gh-calls" > "$TMP/ghbin/gh"; chmod +x "$TMP/ghbin/gh"
+C9="$TMP/c9"; newrepo "$C9"; git -C "$C9" branch -m main; git -C "$C9" remote add origin git@github.com:o/r.git
+out="$(PATH="$TMP/ghbin:$PATH" bash "$ENABLE" "$C9" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ ! -s "$TMP/gh-calls" ] && case "$out" in *"gh api -X PUT repos/o/r/branches/main/protection"*) true;; *) false;; esac && case "$out" in *"Upgrade to GitHub Pro or make this repository public"*) true;; *) false;; esac && ok "(i) the branch-protection command is printed, never run (gh stub records no calls), with the private-repo free-plan caveat" || bad "(i): rc=$rc calls=$(cat "$TMP/gh-calls" 2>/dev/null) out=$(printf '%s' "$out" | grep 'gh api')"
+
+# The CI template test has no CI step of its own (the bot token cannot push
+# workflow-file changes), so the enable suite runs it here, as its last step.
+if tout="$(bash "$ROOT/tools/test-ci-template.sh" 2>&1)"; then
+  ok "tools/test-ci-template.sh passes ($(printf '%s' "$tout" | grep -c '^ok') ok)"
+else
+  bad "tools/test-ci-template.sh failed: $(printf '%s' "$tout" | tail -3 | tr '\n' ' ')"
+fi
+
 exit $fail

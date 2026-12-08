@@ -1,0 +1,23 @@
+# Starter CI workflow written by tools/crew64-enable.sh (harness-enable).
+# The job name must stay exactly `ci`: the harness merge gate requires a green
+# check named `ci` (decision 0011). Put this project's checks in
+# .github/ci.sh; keep a job named `ci` even if you add more jobs.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [__DEFAULT_BRANCH__]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: bash .github/ci.sh
