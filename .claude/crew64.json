@@ -46,5 +46,8 @@
       "model": "gpt-6.1-sol",
       "effort": ["low", "medium", "high"]
     }
+  },
+  "guard": {
+    "allow_paths": ["~/.cache/orca-tmp/claude-1000"]
   }
 }
