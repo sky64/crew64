@@ -399,13 +399,28 @@ C1="$TMP/c1"; newrepo "$C1"; git -C "$C1" branch -m main
 git -C "$C1" update-ref refs/remotes/origin/trunk refs/heads/main
 git -C "$C1" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
 out="$(bash "$ENABLE" "$C1" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && grep -qF 'branches: [trunk]' "$C1/.github/workflows/ci.yml" && [ -x "$C1/.github/ci.sh" ] && case "$out" in *"ci: added .github/workflows/ci.yml and .github/ci.sh"*) true;; *) false;; esac && git -C "$C1" ls-files --error-unmatch .github/workflows/ci.yml .github/ci.sh >/dev/null 2>&1 && git -C "$C1" show --name-only --format= HEAD | grep -qx '.github/workflows/ci.yml' && ok "(a) first enable with origin/HEAD → trunk: both files written with the branch substituted and committed" || bad "(a) trunk: rc=$rc out=$(printf '%s' "$out" | grep 'ci:' | tr '\n' ' ') branches=$(grep branches "$C1/.github/workflows/ci.yml" 2>/dev/null)"
+[ "$rc" = 0 ] && grep -qF 'branches: ["trunk"]' "$C1/.github/workflows/ci.yml" && [ -x "$C1/.github/ci.sh" ] && case "$out" in *"ci: added .github/workflows/ci.yml and .github/ci.sh"*) true;; *) false;; esac && git -C "$C1" ls-files --error-unmatch .github/workflows/ci.yml .github/ci.sh >/dev/null 2>&1 && git -C "$C1" show --name-only --format= HEAD | grep -qx '.github/workflows/ci.yml' && ok "(a) first enable with origin/HEAD → trunk: both files written with the branch substituted and committed" || bad "(a) trunk: rc=$rc out=$(printf '%s' "$out" | grep 'ci:' | tr '\n' ' ') branches=$(grep branches "$C1/.github/workflows/ci.yml" 2>/dev/null)"
 # (b) ci.sh is executable in the commit
 [ "$(git -C "$C1" ls-files -s .github/ci.sh | awk '{print $1}')" = 100755 ] && ok "(b) ci.sh is committed with mode 100755" || bad "(b) mode: $(git -C "$C1" ls-files -s .github/ci.sh)"
 # (a, no remote) the placeholder resolves to the current branch
 C2="$TMP/c2"; newrepo "$C2"; git -C "$C2" branch -m main
 out="$(bash "$ENABLE" "$C2" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && grep -qF 'branches: [main]' "$C2/.github/workflows/ci.yml" && ok "(a) no remote: the placeholder resolves to the current branch" || bad "(a) current branch: rc=$rc branches=$(grep branches "$C2/.github/workflows/ci.yml" 2>/dev/null)"
+[ "$rc" = 0 ] && grep -qF 'branches: ["main"]' "$C2/.github/workflows/ci.yml" && ok "(a) no remote: the placeholder resolves to the current branch" || bad "(a) current branch: rc=$rc branches=$(grep branches "$C2/.github/workflows/ci.yml" 2>/dev/null)"
+# (a, punctuation) legal branch names with a comma, # and + each stay one
+# double-quoted filter; + is backslash-escaped for GitHub's glob syntax. The
+# raw line is checked always; with PyYAML the parsed list is checked too.
+has_yaml=0; python3 -c 'import yaml' 2>/dev/null && has_yaml=1
+for case_ in 'release,stable|"release,stable"|release,stable' 'c++#1|"c\\+\\+#1"|c\+\+#1'; do
+  br="${case_%%|*}"; rest="${case_#*|}"; want_line="    branches: [${rest%%|*}]"; want_item="${rest#*|}"
+  Cp="$TMP/cp-$(printf '%s' "$br" | tr -c 'a-z0-9' '_')"; newrepo "$Cp"; git -C "$Cp" branch -m main
+  git -C "$Cp" update-ref "refs/remotes/origin/$br" refs/heads/main
+  git -C "$Cp" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$br"
+  out="$(bash "$ENABLE" "$Cp" 2>&1)"; rc=$?
+  line="$(grep -E '^    branches: ' "$Cp/.github/workflows/ci.yml" 2>/dev/null)"
+  parsed="(PyYAML absent)"
+  [ "$has_yaml" = 0 ] || parsed="$(python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])); b=d[True]["push"]["branches"]; print(len(b), b[0])' "$Cp/.github/workflows/ci.yml" 2>&1)"
+  [ "$rc" = 0 ] && [ "$line" = "$want_line" ] && { [ "$has_yaml" = 0 ] || [ "$parsed" = "1 $want_item" ]; } && ok "(a) branch '$br': one quoted, glob-escaped filter ($line; parsed: $parsed)" || bad "(a) branch '$br': rc=$rc line=$line want=$want_line parsed=$parsed"
+done
 # (c) a re-run on an enabled repository with no workflows adds nothing and
 # prints the already-enabled line
 C3="$TMP/c3"; newrepo "$C3"; mkdir -p "$C3/.claude"; cp "$DEFAULTS" "$C3/.claude/crew64.json"
@@ -446,6 +461,13 @@ out="$(bash "$ENABLE" "$C8a" 2>&1)"; rc=$?
 C8b="$TMP/c8b"; newrepo "$C8b"; git -C "$C8b" branch -m main; git -C "$C8b" remote add origin https://github.com/o/r
 out="$(bash "$ENABLE" "$C8b" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && case "$out" in *"gh api -X PUT repos/o/r/branches/main/protection"*) true;; *) false;; esac && ok "(h) HTTPS github URL: owner/repo parsed" || bad "(h) https: rc=$rc out=$(printf '%s' "$out" | grep 'gh api')"
+# ssh:// forms and trailing slashes (with and without .git)
+n=0
+for url in ssh://git@github.com/o/r.git ssh://github.com/o/r.git ssh://git@github.com/o/r https://github.com/o/r/ https://github.com/o/r.git/ git@github.com:o/r.git/; do
+  n=$((n + 1)); Cu="$TMP/c8u$n"; newrepo "$Cu"; git -C "$Cu" branch -m main; git -C "$Cu" remote add origin "$url"
+  out="$(bash "$ENABLE" "$Cu" 2>&1)"; rc=$?
+  [ "$rc" = 0 ] && case "$out" in *"gh api -X PUT repos/o/r/branches/main/protection"*) true;; *) false;; esac && ! case "$out" in *"No github.com remote"*) true;; *) false;; esac && ok "(h) $url: owner/repo parsed as o/r" || bad "(h) $url: rc=$rc out=$(printf '%s' "$out" | grep -E 'gh api|github.com remote')"
+done
 C8c="$TMP/c8c"; newrepo "$C8c"; git -C "$C8c" branch -m main; git -C "$C8c" remote add origin https://gitlab.com/o/r
 out="$(bash "$ENABLE" "$C8c" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && case "$out" in *"gh api -X PUT repos/<owner>/<repo>/branches/main/protection"*) true;; *) false;; esac && case "$out" in *"No github.com remote named origin was found"*) true;; *) false;; esac && ok "(h) non-GitHub URL: literal placeholder and the no-remote note" || bad "(h) non-github: rc=$rc out=$(printf '%s' "$out" | grep -E 'gh api|github.com remote')"

@@ -33,9 +33,15 @@ fi
 # Python: a project file and at least one test.
 py_project=0
 { [ -f pyproject.toml ] || [ -f setup.py ] || [ -f requirements.txt ]; } && py_project=1
+# Dependency, virtualenv and metadata directories are pruned: a test folder
+# inside node_modules or .venv is not this project's test suite.
+find_project() {
+  find . \( -name node_modules -o -name .venv -o -name venv -o -name .git \
+    -o -name .tox -o -name __pycache__ \) -prune -o "$@" -print -quit 2>/dev/null
+}
 py_tests=0
-[ -n "$(find . -type d -name tests -print -quit 2>/dev/null)" ] && py_tests=1
-[ -n "$(find . -type f \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit 2>/dev/null)" ] && py_tests=1
+[ -n "$(find_project -type d -name tests)" ] && py_tests=1
+[ -n "$(find_project -type f \( -name 'test_*.py' -o -name '*_test.py' \))" ] && py_tests=1
 if [ "$py_project" = 1 ] && [ "$py_tests" = 1 ]; then
   echo "ci.sh: Python: installing and running pytest"
   [ ! -f requirements.txt ] || python3 -m pip install -r requirements.txt

@@ -380,9 +380,17 @@ else
       echo "ci: .github/workflows/ci.yml already exists; left unchanged"
     else
       python3 -I - "$plugin_root/config/ci/ci.yml" "$repo/.github/workflows/ci.yml" "$ci_branch" <<'PY'
-import sys
+import json, re, sys
 src, dst, branch = sys.argv[1:4]
-open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("__DEFAULT_BRANCH__", branch))
+# GitHub branch filters are glob patterns: escape the pattern characters a
+# legal branch name can hold (+ and ], a leading !). The filter is then written
+# as a double-quoted scalar; JSON string syntax is valid YAML, so a comma,
+# colon, # or quote in the name stays one literal filter.
+pattern = re.sub(r"([+\[\]*?])", r"\\\1", branch)
+if pattern.startswith("!"):
+    pattern = "\\" + pattern
+text = open(src, encoding="utf-8").read().replace("__DEFAULT_BRANCH__", json.dumps(pattern, ensure_ascii=False))
+open(dst, "w", encoding="utf-8").write(text)
 PY
       ci_created+=(.github/workflows/ci.yml)
     fi
@@ -483,12 +491,16 @@ if [ "$ci_hint" = 1 ]; then
   origin_url="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"
   gh_slug=""
   case "$origin_url" in
-    git@github.com:*) gh_slug="${origin_url#git@github.com:}"; gh_slug="${gh_slug%.git}" ;;
-    https://github.com/*) gh_slug="${origin_url#https://github.com/}"; gh_slug="${gh_slug%.git}" ;;
+    git@github.com:*) gh_slug="${origin_url#git@github.com:}" ;;
+    ssh://git@github.com/*) gh_slug="${origin_url#ssh://git@github.com/}" ;;
+    ssh://github.com/*) gh_slug="${origin_url#ssh://github.com/}" ;;
+    https://github.com/*) gh_slug="${origin_url#https://github.com/}" ;;
   esac
-  gh_slug="${gh_slug%/}"
+  # A trailing slash comes off before .git, so o/r.git/ and o/r/ both give o/r.
+  gh_slug="${gh_slug%/}"; gh_slug="${gh_slug%.git}"
   case "$gh_slug" in
-    */*) : ;;
+    */*/*|/*|*/) gh_slug="" ;;
+    ?*/?*) : ;;
     *) gh_slug="" ;;
   esac
   if [ -n "$gh_slug" ]; then gh_target="$gh_slug"; else gh_target="<owner>/<repo>"; fi
