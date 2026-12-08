@@ -48,6 +48,6 @@
     }
   },
   "guard": {
-    "allow_paths": ["~/.cache/orca-tmp"]
+    "allow_paths": ["~/.cache/orca-tmp/claude-1000"]
   }
 }
