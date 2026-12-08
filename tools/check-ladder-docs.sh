@@ -392,6 +392,11 @@ need skills/orchestrator/SKILL.md "never record \`clean\` by reading the review'
 need skills/orchestrator/SKILL.md "in the body of its \`worker_done\` message"
 need AGENTS.md "review-status.sh --review-file"
 need docs/12-orca-setup.md "--review-file"
+# Field report 2026-12-08 (fix B): checks a DeepSeek worker cannot run go to the commit worker.
+need skills/orchestrator/SKILL.md "Checks for the commit worker"
+need skills/orchestrator/SKILL.md "the diff is always committed by a rung 0 Claude worker on the same worktree"
+need docs/05-delegation.md "Checks for the commit worker"
+need docs/05-delegation.md "the diff is always committed by a rung 0 Claude worker on the same worktree"
 need .claude/crew64.json '"bot_identity": true'
 
 # Decision 0005: the defaults file validates, and every model id it ships
