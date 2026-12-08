@@ -1,6 +1,6 @@
 # 0011: The merge gate is machines, and the owner is told
 
-Date: 2026-11-26. Status: accepted by the owner in the Orca chat of 2026-11-26. Implemented in one pull request (crew64 0.9.1). It supersedes the approval rule of the [2026-10-25 decision](2026-10-25-agent-merge-and-deploy.md) and of [docs/09](../09-agent-identity.md), "Merge gate"; the rest of the 2026-10-25 standing authorization stands.
+Date: 2026-11-26. Status: accepted by the owner in the Orca chat of 2026-11-26. Implemented in one pull request (crew64 0.9.1). Amended 2026-12-08 (crew64 0.13.0, see Amendments below). It supersedes the approval rule of the [2026-10-25 decision](2026-10-25-agent-merge-and-deploy.md) and of [docs/09](../09-agent-identity.md), "Merge gate"; the rest of the 2026-10-25 standing authorization stands.
 
 ## Source
 
@@ -48,6 +48,10 @@ The verdict contract, required in every reviewer brief: the review ends with `VE
 - Any holder of a token with status write on the repository can post `codex-review`; GitHub does not restrict a commit status to one app unless branch protection names the source.
 - CI covers this repository's scripts only. It does not run `claude plugin validate .`, and it proves nothing about an application repository, whose CI is its own.
 - The bot's token has scope `repo` and no `workflow` scope, so the bot cannot push a change to `.github/workflows/`; on 2026-11-26 GitHub refused that push. Changes to the workflow go through the owner or a token with that scope.
+
+## Amendments
+
+- 2026-12-08 (crew64 0.13.0, owner-approved field report from the msp-command-center session of 2026-12-08): three reviews said "no blockers" without the `VERDICT:` line and the orchestrator recorded them `clean` by reading the text. `review-status.sh` now takes the verdict mechanically: `review-status.sh <owner/repo> <full head sha> --review-file <path> "<description>"` reads the saved review text, takes its last non-empty line, and posts only when that line is exactly `VERDICT: CLEAN|FINDINGS <sha>` with the SHA equal to the head named; otherwise it refuses (exit 2) and posts nothing, and the orchestrator asks the reviewer to correct its last line. The positional `findings` stays allowed; the positional `clean` is accepted only with a description that starts `no review required: `. Reviewer briefs require the full review in the reviewer's `worker_done` message. The text above records the 2026-11-26 form and is kept as written.
 
 ## Not changed
 

@@ -33,7 +33,7 @@ The push and pull request were therefore made with gh's device-code OAuth login 
 The approval rule below is superseded by [decision 0011](decisions/0011-machine-merge-gate.md). A pull request merges when all of these hold:
 
 - the `ci` check (`.github/workflows/ci.yml`, job `ci`) is green on its head;
-- the `codex-review` commit status on that same head is `success`, posted by the orchestrator with `tools/bot/review-status.sh` for the exact SHA the reviewer named;
+- the `codex-review` commit status on that same head is `success`, posted by the orchestrator with `tools/bot/review-status.sh --review-file <saved review text>`, which takes the verdict from the review's `VERDICT:` last line and refuses unless that line names this exact SHA (amended 2026-12-08);
 - the orchestrator has verified the worker's evidence.
 
 The bot merges and the owner is told of every merge (merge SHA and time on the pull request, the Orca workspace comment, the report). No human approval is required, and no agent approves a pull request to satisfy a review rule: a bot approval of agent work is not a review. Pull requests #28 to #30 were approved by the bot with no human and no CI, which is what this replaces. A repository whose branch protection still requires an approving review is misconfigured for this harness; the orchestrator reports it to the owner and does not work around it. The orchestrator changes this repository's branch protection to require `ci` and `codex-review` after decision 0011 merges.

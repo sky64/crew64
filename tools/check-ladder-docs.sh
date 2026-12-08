@@ -159,7 +159,7 @@ need skills/orchestrator/SKILL.md "Runtime:"
 need skills/orchestrator/SKILL.md "outside that floor are out of scope"
 need docs/05-delegation.md "Runtime:"
 need AGENTS.md "Python 3.13+"
-need .claude-plugin/plugin.json '"version": "0.12.1"'
+need .claude-plugin/plugin.json '"version": "0.13.0"'
 # Field fixes 2026-11-18: briefs travel by --spec-file from the scratchpad.
 need skills/orchestrator/SKILL.md "--spec-file"
 need skills/orchestrator/SKILL.md "the guard allows Write and Edit there"
@@ -384,6 +384,19 @@ forbid .github/workflows/ci.yml "done < <(git ls-files tools)"
 need .github/workflows/ci.yml "contents: read"
 need .github/workflows/ci.yml "claude plugin validate ."
 need tools/bot/review-status.sh "context=codex-review"
+# Field report 2026-12-08 (fix A): the verdict is read mechanically from the review file.
+need tools/bot/review-status.sh "--review-file"
+need tools/bot/review-status.sh '^VERDICT:\ (CLEAN|FINDINGS)\ ([0-9a-f]{40})$'
+need skills/orchestrator/SKILL.md "--review-file <that file>"
+need skills/orchestrator/SKILL.md "never record \`clean\` by reading the review's prose"
+need skills/orchestrator/SKILL.md "in the body of its \`worker_done\` message"
+need AGENTS.md "review-status.sh --review-file"
+need docs/12-orca-setup.md "--review-file"
+# Field report 2026-12-08 (fix B): checks a DeepSeek worker cannot run go to the commit worker.
+need skills/orchestrator/SKILL.md "Checks for the commit worker"
+need skills/orchestrator/SKILL.md "the diff is always committed by a rung 0 Claude worker on the same worktree"
+need docs/05-delegation.md "Checks for the commit worker"
+need docs/05-delegation.md "the diff is always committed by a rung 0 Claude worker on the same worktree"
 need .claude/crew64.json '"bot_identity": true'
 
 # Decision 0005: the defaults file validates, and every model id it ships
