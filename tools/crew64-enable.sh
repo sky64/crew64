@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Enable the crew64 plugin in a repository, write its config, and register it with Orca.
-# usage: crew64-enable.sh [/path/to/repo] [--config <prepared crew64.json>] [--no-commit] [--no-skill]
+# usage: crew64-enable.sh [/path/to/repo] [--config <prepared crew64.json>] [--no-commit] [--no-skill] [--ci] [--no-ci]
 #
 # Run by path from a human or unharnessed session (the orchestrator guard
 # would deny its writes). Steps: merge the plugin into .claude/settings.json;
@@ -14,7 +14,11 @@
 # only. Then add
 # the orchestrator line to CLAUDE.md; register the repo with Orca and set its
 # base ref; list the Orca worktree directory in the untracked
-# .claude/settings.local.json (features.native_worktree_access); commit the three files unless --no-commit. Also installs or
+# .claude/settings.local.json (features.native_worktree_access); add a starter
+# CI workflow (job ci) with .github/ci.sh on a first enable or with --ci,
+# never overwriting existing files, and print without running the
+# branch-protection command that makes ci and codex-review required checks (the
+# owner runs it); commit the written files unless --no-commit. Also installs or
 # refreshes the user-level /harness-enable wrapper skill under $HOME/.claude
 # so every machine forwards to this script (--no-skill skips). Idempotent.
 set -euo pipefail
@@ -23,12 +27,14 @@ plugin_root="$(cd "$(dirname "$0")/.." && pwd)"
 defaults="$plugin_root/config/crew64.defaults.json"
 reader="$plugin_root/tools/crew64_config.py"
 
-repo="."; commit=1; config_src=""; skill=1
+repo="."; commit=1; config_src=""; skill=1; ci=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-commit) commit=0; shift ;;
     --no-skill) skill=0; shift ;;
     --config) config_src="${2:-}"; [ -n "$config_src" ] || { echo "crew64-enable: --config needs a path" >&2; exit 2; }; shift 2 ;;
+    --ci) ci=1; shift ;;
+    --no-ci) ci=0; shift ;;
     -h|--help) sed -n '2,3p' "$0"; exit 0 ;;
     -*) echo "crew64-enable: unknown option $1" >&2; exit 2 ;;
     *) repo="$1"; shift ;;
@@ -168,12 +174,16 @@ if [ -e "$legacy_cfg" ] && [ ! -e "$config_dst" ]; then
   fi
   echo "config: renamed .claude/ai-dev-system.json to .claude/crew64.json"
 fi
+# config_written records whether this run wrote the config fresh: the CI step
+# adds its files only on the first enable (or with --ci), so a re-run after a
+# plugin update never drops CI files into an existing repository.
+config_written=0
 if [ -e "$config_dst" ]; then
   echo "config: already present, left unchanged ($config_dst)"
 elif [ -n "$config_src" ]; then
-  cp "$config_src" "$config_dst"; echo "config: written from $config_src"
+  cp "$config_src" "$config_dst"; echo "config: written from $config_src"; config_written=1
 else
-  cp "$defaults" "$config_dst"; echo "config: written from defaults"
+  cp "$defaults" "$config_dst"; echo "config: written from defaults"; config_written=1
 fi
 
 # 1c. register the main checkout as a trusted root (decision 0005): the hook and
@@ -334,16 +344,72 @@ else
   echo "CLAUDE.md: orchestrator line added"
 fi
 
+# 2b. Starter CI workflow (decision 0011: the merge gate needs a green check
+# named ci). Added only when this run wrote .claude/crew64.json fresh (the
+# first enable) or --ci was given. The branch-protection command below is
+# printed for the owner, never run by this script.
+default_ref="$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+if [ -n "$default_ref" ]; then
+  ci_branch="${default_ref#origin/}"
+else
+  ci_branch="$(git -C "$repo" branch --show-current 2>/dev/null || true)"
+  [ -n "$ci_branch" ] || ci_branch="main"
+fi
+ci_hint=0; ci_created=()
+if [ "$ci" = 0 ]; then
+  echo "ci: skipped (--no-ci)"
+else
+  wf_files=()
+  for wf in "$repo/.github/workflows/"*.yml "$repo/.github/workflows/"*.yaml; do
+    [ -e "$wf" ] && wf_files+=("$wf")
+  done
+  if [ ${#wf_files[@]} -gt 0 ]; then
+    echo "ci: existing workflows found; none added"
+    # Heuristic, not a YAML parse: a job key named ci sits on a line starting
+    # with exactly two spaces, at the jobs level.
+    if grep -qE '^  ci:' "${wf_files[@]}" 2>/dev/null; then
+      ci_hint=1
+    else
+      echo "ci: note: the merge gate needs a check named ci, and none of the existing workflows defines a job named ci"
+    fi
+  elif [ "$config_written" != 1 ] && [ "$ci" != 1 ]; then
+    echo "ci: not added (repository was already enabled; pass --ci to add)"
+  else
+    mkdir -p "$repo/.github/workflows"
+    if [ -e "$repo/.github/workflows/ci.yml" ]; then
+      echo "ci: .github/workflows/ci.yml already exists; left unchanged"
+    else
+      python3 -I - "$plugin_root/config/ci/ci.yml" "$repo/.github/workflows/ci.yml" "$ci_branch" <<'PY'
+import sys
+src, dst, branch = sys.argv[1:4]
+open(dst, "w", encoding="utf-8").write(open(src, encoding="utf-8").read().replace("__DEFAULT_BRANCH__", branch))
+PY
+      ci_created+=(.github/workflows/ci.yml)
+    fi
+    if [ -e "$repo/.github/ci.sh" ]; then
+      echo "ci: .github/ci.sh already exists; left unchanged"
+    else
+      cp "$plugin_root/config/ci/ci.sh" "$repo/.github/ci.sh" && chmod 755 "$repo/.github/ci.sh"
+      ci_created+=(.github/ci.sh)
+    fi
+    if [ ${#ci_created[@]} -eq 2 ]; then
+      echo "ci: added .github/workflows/ci.yml and .github/ci.sh"
+    elif [ ${#ci_created[@]} -eq 1 ]; then
+      echo "ci: added ${ci_created[0]}"
+    fi
+    ci_hint=1
+  fi
+fi
+
 # 3. Orca registration and base ref
 if timeout 20 "$orca_bin" repo show --repo "path:$repo" --json >/dev/null 2>&1; then
   echo "orca: repo already registered"
 elif timeout 30 "$orca_bin" repo add --path "$repo" --json >/dev/null 2>&1; then
   echo "orca: repo registered"
 else
-  echo "crew64-enable: orca registration failed (command: $orca_bin; is Orca running and is this the right executable?). The three files are written and staged; nothing was committed." >&2
+  echo "crew64-enable: orca registration failed (command: $orca_bin; is Orca running and is this the right executable?). The written files are staged; nothing was committed." >&2
   exit 1
 fi
-default_ref="$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
 if [ -n "$default_ref" ]; then
   if timeout 20 "$orca_bin" repo set-base-ref --repo "path:$repo" --ref "$default_ref" --json >/dev/null 2>&1; then
     echo "orca: base ref set to $default_ref"
@@ -361,6 +427,14 @@ fi
 # working copy, but it cannot be committed; report it and commit the rest.
 files=(); ignored=()
 for f in .claude/settings.json .claude/crew64.json CLAUDE.md; do
+  if git -C "$repo" check-ignore -q -- "$f" 2>/dev/null && ! git -C "$repo" ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+    ignored+=("$f")
+  else
+    files+=("$f")
+  fi
+done
+# CI files join the commit only when this run created them (step 2b).
+for f in "${ci_created[@]}"; do
   if git -C "$repo" check-ignore -q -- "$f" 2>/dev/null && ! git -C "$repo" ls-files --error-unmatch "$f" >/dev/null 2>&1; then
     ignored+=("$f")
   else
@@ -402,6 +476,37 @@ else
   else
     echo "commit: skipped (--no-commit); nothing staged"
   fi
+fi
+# Branch protection is the owner's decision: the command that makes `ci` and
+# `codex-review` required checks on the default branch is printed, never run.
+if [ "$ci_hint" = 1 ]; then
+  origin_url="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"
+  gh_slug=""
+  case "$origin_url" in
+    git@github.com:*) gh_slug="${origin_url#git@github.com:}"; gh_slug="${gh_slug%.git}" ;;
+    https://github.com/*) gh_slug="${origin_url#https://github.com/}"; gh_slug="${gh_slug%.git}" ;;
+  esac
+  gh_slug="${gh_slug%/}"
+  case "$gh_slug" in
+    */*) : ;;
+    *) gh_slug="" ;;
+  esac
+  if [ -n "$gh_slug" ]; then gh_target="$gh_slug"; else gh_target="<owner>/<repo>"; fi
+  echo
+  echo "To make \`ci\` and \`codex-review\` required checks on \`$ci_branch\` (an owner decision), run this once:"
+  [ -n "$gh_slug" ] || echo "No github.com remote named origin was found; fill in the owner and repository."
+  cat <<BLOCK
+gh api -X PUT repos/$gh_target/branches/$ci_branch/protection --input - <<'EOF'
+{
+  "required_status_checks": {"strict": false, "contexts": ["ci", "codex-review"]},
+  "enforce_admins": false,
+  "required_pull_request_reviews": null,
+  "restrictions": null
+}
+EOF
+Pushing a commit that adds files under .github/workflows/ needs a token with the workflow scope; if the bot token lacks it, push that commit with the owner's own login.
+GitHub refuses branch protection (and rulesets) on a private repository on the free plan (HTTP 403 'Upgrade to GitHub Pro or make this repository public'); in that case the merge gate rests on the harness's own ci + codex-review check and the orchestrator reports the missing protection as a gap.
+BLOCK
 fi
 echo
 echo "The plugin applies once this folder is trusted in Claude Code. Edit .claude/crew64.json to turn features on or off (docs/05-delegation.md). Orca's per-repo setup script is a UI setting; check it before creating worktrees with setup enabled."
