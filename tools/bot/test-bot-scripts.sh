@@ -147,6 +147,27 @@ printf '[user]\n\tname = Owner\n\temail = owner@x\n\n# orca-bot identity (tools/
 git config --global --add crew64.trustedRoot "$R"   # the legacy-migration fixture replaced the global config; re-register the repo
 rmdir "$HOME/Projects"; "$BOT/install-bot-identity.sh" --name B --email e@x --token-command "echo tok-1" >/dev/null 2>&1   # restore detection for the tests below
 
+# 2c. Pushes from agent worktrees go over HTTPS (the bot's credential helper) even when origin
+# is an SSH URL; fetches stay on SSH and main checkouts keep their push URL. No network: only
+# URL resolution is checked. The includeIf rule matches here because the temporary HOME is a
+# real directory and the projects directory sits inside it.
+n=0; PD="$HOME/pushproj"; OBC="$XDG_CONFIG_HOME/git/orca-bot.gitconfig"; mkdir -p "$PD"
+"$BOT/install-bot-identity.sh" --name B --email e@x --token-command "echo tok-1" --projects-dir "$PD" >/dev/null 2>&1
+[ "$(git config --file "$OBC" --get-all url.https://github.com/.pushInsteadOf)" = $'git@github.com:\nssh://git@github.com/' ] && ok "orca-bot.gitconfig rewrites both GitHub SSH spellings for push" || bad "pushInsteadOf after install: $(git config --file "$OBC" --get-all url.https://github.com/.pushInsteadOf | tr '\n' ' ')"
+"$BOT/install-bot-identity.sh" --name B --email e@x --token-command "echo tok-1" --projects-dir "$PD" >/dev/null 2>&1
+[ "$(grep -c '^\[url "https://github.com/"\]$' "$OBC")" = 1 ] && [ "$(git config --file "$OBC" --get-all url.https://github.com/.pushInsteadOf | wc -l)" = 2 ] && ok "a second install leaves exactly one url section with two values" || bad "pushInsteadOf after re-install: $(grep -c 'url "https' "$OBC") sections"
+printf '# Agent worktree identity. Installed by tools/bot/install-bot-identity.sh.\n[user]\n\tname = B\n\temail = e@x\n[credential "https://github.com"]\n\thelper =\n\thelper = !%s/.local/bin/git-credential-op-bot\n[url "https://github.com/"]\n\tpushInsteadOf = git@github.com:\n\tpushInsteadOf = ssh://git@github.com/\n' "$HOME" > "$TMP/obc.expected"
+cmp -s "$OBC" "$TMP/obc.expected" && ok "orca-bot.gitconfig holds the identity, the helper and the url section, nothing else" || bad "orca-bot.gitconfig content: $(diff "$TMP/obc.expected" "$OBC" | tr '\n' ' ')"
+for origin in git@github.com:owner/repo.git ssh://git@github.com/owner/repo.git; do
+  n=$((n + 1)); main="$PD/r$n"; wt="$PD/r$n-wt"
+  git init -q "$main" && git -C "$main" -c user.name=t -c user.email=t@x commit -q --allow-empty -m i && git -C "$main" remote add origin "$origin" && git -C "$main" worktree add -q "$wt" -b wt
+  push_wt="$(git -C "$wt" remote get-url --push origin)"; fetch_wt="$(git -C "$wt" remote get-url origin)"; push_main="$(git -C "$main" remote get-url --push origin)"
+  [ "$push_wt" = "https://github.com/owner/repo.git" ] && ok "worktree push URL for $origin resolves to HTTPS" || bad "worktree push URL for $origin: $push_wt"
+  [ "$fetch_wt" = "$origin" ] && ok "worktree fetch URL for $origin stays SSH" || bad "worktree fetch URL for $origin: $fetch_wt"
+  [ "$push_main" = "$origin" ] && ok "main checkout push URL for $origin stays SSH" || bad "main checkout push URL for $origin: $push_main"
+done
+"$BOT/install-bot-identity.sh" --name B --email e@x --token-command "echo tok-1" >/dev/null 2>&1   # restore detection for the tests below
+
 # 3. keys set, switch on → gh runs with the token
 out="$(cd "$R" && "$BOT/gh-bot" x 2>/dev/null)"; rc=$?
 [ "$rc" = 0 ] && [ "$out" = "tok-1" ] && ok "gh-bot passes the token to gh" || bad "gh-bot: rc=$rc out=$out"

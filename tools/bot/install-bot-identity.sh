@@ -12,11 +12,14 @@
 # Writes (decision 0005):
 # - crew64.bot.name, crew64.bot.email and crew64.bot.tokenCommand in the user's
 #   global git config, read by gh-bot and git-credential-op-bot from any cwd;
-# - orca-bot.gitconfig (user.name/user.email from the flags plus the
-#   credential helper) and one marked includeIf block in the XDG git config
-#   directory, so linked Git worktrees under the projects directories and
-#   repositories under ~/orca/workspaces commit as the bot while main
-#   checkouts keep the owner's identity and helper;
+# - orca-bot.gitconfig (user.name/user.email from the flags, the credential
+#   helper, and a url section whose pushInsteadOf rewrites git@github.com: and
+#   ssh://git@github.com/ to https://github.com/ for pushes only, so an SSH
+#   origin still pushes as the bot while fetches keep the owner's SSH key) and
+#   one marked includeIf block in the XDG git config directory, so linked Git
+#   worktrees under the projects directories and repositories under
+#   ~/orca/workspaces commit and push as the bot while main checkouts keep the
+#   owner's identity, helper and push URL;
 # - two symlinks in ~/.local/bin.
 # The include path is relative, which Git resolves against the including
 # file, so the directory never needs quoting. Idempotent.
@@ -206,6 +209,9 @@ cat > "$cfg/orca-bot.gitconfig" <<CFG
 [credential "https://github.com"]
 	helper =
 	helper = !$HOME/.local/bin/git-credential-op-bot
+[url "https://github.com/"]
+	pushInsteadOf = git@github.com:
+	pushInsteadOf = ssh://git@github.com/
 CFG
 git config --global crew64.bot.name "$name"
 git config --global crew64.bot.email "$email"
