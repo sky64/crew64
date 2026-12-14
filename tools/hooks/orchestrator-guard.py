@@ -20,6 +20,16 @@ Decision rules:
   guard.allow_paths in the trusted main checkout's config (allowed_target,
   fix 22): owner-approved directories outside any repository, such as
   ~/.agents/auto-skills. Same strictness as the memory rule.
+- Main checkout, Bash (decision 0014): five sync forms are allowed when
+  guard.sync_commands in the trusted main checkout's config is on (the
+  default): git fetch [--prune|-p|--tags|--all|-q|-v] [<configured remote>],
+  git pull --ff-only [-q|-v], git branch -d|--delete <branch>...,
+  git remote prune [-n] <configured remote>..., git worktree prune [-n] [-v].
+  Only as a plain "git <subcommand>": no global options, no environment
+  assignment, no wrapper, and no segment of the same command that changes
+  the shell's directory or environment (is_sync_segment, changes_shell_state).
+  Repository config must not make fetch, pull or remote prune write outside
+  refs/remotes/ (SyncContext). Everything else about git there is unchanged.
 - Malformed hook input (not JSON, not an object, no tool_name) is denied.
 
 Bash parsing: the whole command is tokenized once with shlex in POSIX mode
@@ -501,6 +511,158 @@ def git_config_reason(args):
     return "git config write"
 
 
+# Decision 0014: the sync forms. Each subcommand lists its allowed options,
+# matched as whole tokens, so "--prune=x", "-pq" and "--" are unknown and deny.
+SYNC_FETCH_FLAGS = {"--prune", "-p", "--tags", "--all", "--quiet", "-q",
+                    "--verbose", "-v"}
+SYNC_PULL_FLAGS = {"--ff-only", "--quiet", "-q", "--verbose", "-v"}
+SYNC_BRANCH_DELETE = {"-d", "--delete"}
+SYNC_REMOTE_PRUNE_FLAGS = {"-n", "--dry-run"}
+SYNC_WORKTREE_PRUNE_FLAGS = {"-n", "--dry-run", "-v", "--verbose"}
+SYNC_SUBCOMMANDS = {"fetch", "pull", "branch", "remote", "worktree"}
+# A segment starting with one of these, or with a VAR=value assignment, can
+# change the directory or environment a later git sees, so a command that
+# holds one gets no sync allowance at all.
+SHELL_STATE_COMMANDS = {
+    "cd", "pushd", "popd", "export", "declare", "typeset", "local",
+    "readonly", "set", "unset", "source", ".", "eval", "exec", "alias",
+    "builtin", "command", "enable", "hash", "shopt", "trap",
+    "function", "{",  # a function definition can shadow git
+}
+ASSIGNMENT = re.compile(r"^\w+=")
+# Where fetch, pull and remote prune write is decided by repository config as
+# well as argv (Codex review of PR 52; b080cf3 dropped the 0.12.0 fetch
+# allowance for this). Keys as git config --get-regexp prints them: section
+# and variable lower-cased.
+SYNC_CONFIG_KEYS = r"^(remote\..*\.(fetch|mirror|prunetags)|fetch\.prunetags)$"
+FALSE_VALUES = ("false", "no", "off", "0")
+# Legacy remote definitions, whose Pull: lines are refspecs.
+LEGACY_REMOTE_DIRS = ("remotes", "branches")
+SYNC_REMOTE_FORMS = {"fetch", "pull", "remote"}
+
+
+class SyncContext:
+    """What the sync check needs: whether the allowance is on, and the main
+    checkout whose remotes a remote name must match (listed lazily, once)."""
+
+    def __init__(self, enabled: bool, cwd: str):
+        self.enabled = enabled
+        self.cwd = cwd
+        self._remotes = None
+
+    def remotes(self) -> set:
+        """Configured remote names of cwd; empty when git cannot list them."""
+        if self._remotes is None:
+            try:
+                out = subprocess.run(
+                    ["git", "-C", self.cwd, "remote"],
+                    capture_output=True, text=True, timeout=5, check=True,
+                ).stdout
+                self._remotes = {line.strip() for line in out.splitlines() if line.strip()}
+            except Exception:
+                self._remotes = set()
+        return self._remotes
+
+    def _git(self, *args):
+        return subprocess.run(["git", "-C", self.cwd, *args],
+                              capture_output=True, text=True, timeout=5)
+
+    def remote_config_ok(self) -> bool:
+        """True when no configured refspec writes outside refs/remotes/, no
+        remote is a mirror, pruneTags is not set, and no legacy remote file
+        exists. Any failure to read reports False."""
+        try:
+            out = self._git("config", "--get-regexp", SYNC_CONFIG_KEYS)
+            if out.returncode not in (0, 1) or (out.returncode == 1 and out.stdout.strip()):
+                return False
+            for line in out.stdout.splitlines():
+                key, _, value = line.partition(" ")
+                if not _sync_config_entry_ok(key, value.strip()):
+                    return False
+            common = self._git("rev-parse", "--path-format=absolute", "--git-common-dir")
+            if common.returncode != 0 or not common.stdout.strip():
+                return False
+            for name in LEGACY_REMOTE_DIRS:
+                legacy = os.path.join(common.stdout.strip(), name)
+                if os.path.lexists(legacy) and (not os.path.isdir(legacy) or os.listdir(legacy)):
+                    return False
+            return True
+        except Exception:
+            return False
+
+    def upstream_ok(self) -> bool:
+        """True when the current branch's upstream remote is a configured
+        remote name, so pull --ff-only cannot fast-forward to a local branch
+        (branch.<name>.remote=.) or a URL."""
+        try:
+            head = self._git("symbolic-ref", "--short", "-q", "HEAD")
+            branch = head.stdout.strip()
+            if head.returncode != 0 or not branch:
+                return False
+            remote = self._git("config", "--get", f"branch.{branch}.remote")
+            return remote.returncode == 0 and remote.stdout.strip() in self.remotes()
+        except Exception:
+            return False
+
+
+def _sync_config_entry_ok(key: str, value: str) -> bool:
+    if key.endswith(".mirror") or key.endswith(".prunetags"):
+        return value.lower() in FALSE_VALUES
+    spec = value[1:] if value.startswith("+") else value
+    if spec.startswith("^") or ":" not in spec:
+        return True  # a negative or source-only refspec writes nothing
+    return spec.split(":", 1)[1].startswith("refs/remotes/")
+
+
+def _split_args(args):
+    flags = [a for a in args if a.startswith("-")]
+    return flags, [a for a in args if not a.startswith("-")]
+
+
+def sync_form_ok(args_after_git, ctx: SyncContext) -> bool:
+    """True when the tokens after a plain "git" are one of the five sync forms."""
+    if not args_after_git:
+        return False
+    sub, args = args_after_git[0], args_after_git[1:]
+    flags, positional = _split_args(args)
+    if sub == "fetch":
+        return (set(flags) <= SYNC_FETCH_FLAGS and len(positional) <= 1
+                and all(p in ctx.remotes() for p in positional))
+    if sub == "pull":
+        return set(flags) <= SYNC_PULL_FLAGS and "--ff-only" in flags and not positional
+    if sub == "branch":
+        return (bool(flags) and set(flags) <= SYNC_BRANCH_DELETE
+                and bool(positional))
+    if sub == "remote":
+        if not args or args[0] != "prune":
+            return False
+        flags, positional = _split_args(args[1:])
+        return (set(flags) <= SYNC_REMOTE_PRUNE_FLAGS and bool(positional)
+                and all(p in ctx.remotes() for p in positional))
+    if sub == "worktree":
+        if not args or args[0] != "prune":
+            return False
+        flags, positional = _split_args(args[1:])
+        return set(flags) <= SYNC_WORKTREE_PRUNE_FLAGS and not positional
+    return False
+
+
+def changes_shell_state(argv) -> bool:
+    return bool(argv) and (argv[0] in SHELL_STATE_COMMANDS or bool(ASSIGNMENT.match(argv[0])))
+
+
+def is_sync_segment(argv, ctx) -> bool:
+    """A plain sync form: argv[0] is exactly "git", the subcommand is the very
+    next token (no global options), and nothing was stripped in front."""
+    if not (ctx is not None and ctx.enabled and len(argv) >= 2
+            and argv[0] == "git" and argv[1] in SYNC_SUBCOMMANDS
+            and sync_form_ok(argv[1:], ctx)):
+        return False
+    if argv[1] in SYNC_REMOTE_FORMS and not ctx.remote_config_ok():
+        return False
+    return argv[1] != "pull" or ctx.upstream_ok()
+
+
 def git_reason(argv):
     sub, args = git_subcommand(argv)
     if sub is None or sub in GIT_ALLOW:
@@ -516,7 +678,9 @@ def git_reason(argv):
     return f"git {sub} is not in the read-only list"
 
 
-def segment_reason(argv):
+def segment_reason(argv, ctx=None):
+    if is_sync_segment(argv, ctx):
+        return None
     argv = strip_wrappers(argv)
     if not argv:
         return None
@@ -533,7 +697,7 @@ def segment_reason(argv):
     return None
 
 
-def bash_reason(cmd: str):
+def bash_reason(cmd: str, ctx=None):
     try:
         tokens = tokenize(cmd)
         if is_single_orca_cli(tokens):
@@ -544,8 +708,10 @@ def bash_reason(cmd: str):
     for pat in PYTHON_WRITE_PATTERNS:
         if re.search(pat, cmd):
             return f"matches write pattern: {pat}"
+    if ctx is not None and any(changes_shell_state(argv) for argv in commands):
+        ctx = None
     for argv in commands:
-        reason = segment_reason(argv)
+        reason = segment_reason(argv, ctx)
         if reason:
             return reason
     for target in targets:
@@ -646,6 +812,26 @@ def configured_allow_paths(cwd: str) -> list:
         return []
 
 
+def configured_sync_commands(cwd: str) -> bool:
+    """guard.sync_commands for the main checkout at cwd (decision 0014). On
+    without a trusted root or without a config file, as the shipped default;
+    off when the reader is unavailable, the trusted file exists but cannot
+    be read or parsed, or anything fails."""
+    if crew64_config is None:
+        return False
+    try:
+        root = crew64_config.trusted_root(cwd)
+        if root is None:
+            return True
+        path = crew64_config.config_path(root)
+        if not os.path.lexists(path):
+            return True
+        cfg = crew64_config.load_config(root)
+        return cfg is not None and crew64_config.sync_commands(cfg) is True
+    except Exception:
+        return False
+
+
 def path_outside_cwd(cwd: str, tool_input: dict):
     """Reason string when the write target is not inside cwd, else None."""
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
@@ -665,7 +851,9 @@ def deny(reason: str) -> int:
         "worktree (orca worktree create --agent ...), and keep implementer "
         "writes inside that worktree (see docs/05-delegation.md). For a native "
         "task, move into its task worktree first (orchestrator skill, "
-        "Process ladder).\n"
+        "Process ladder). To sync the main checkout, run git fetch, "
+        "git pull --ff-only, git branch -d, git remote prune or git worktree "
+        "prune as a plain command (guard.sync_commands, decision 0014).\n"
     )
     return 2
 
@@ -701,7 +889,7 @@ def decide(payload) -> int:
     command = tool_input.get("command")
     if not isinstance(command, str):
         return deny("Bash tool call without a command string")
-    reason = bash_reason(command)
+    reason = bash_reason(command, SyncContext(configured_sync_commands(cwd), cwd))
     if reason is None:
         return 0
     return deny(f"main checkout, {reason}")

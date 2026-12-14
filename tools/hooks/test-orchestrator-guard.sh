@@ -160,7 +160,7 @@ run 2 "$M" Bash   '{"command":"ls && git push origin main"}'
 run 2 "$M" Bash   '{"command":"true || git fetch origin"}'
 run 2 "$M" Bash   '{"command":"echo a\ngit stash push -m x"}'
 run 2 "$M" Bash   '{"command":"git tag v1"}'
-run 2 "$M" Bash   '{"command":"git branch -d wt"}'
+run 0 "$M" Bash   '{"command":"git branch -d wt"}'                       # decision 0014: merged-only delete allowed
 run 2 "$M" Bash   '{"command":"git branch newbranch"}'
 run 2 "$M" Bash   '{"command":"git worktree add ../x"}'
 run 2 "$M" Bash   '{"command":"git remote add up https://example.invalid/r.git"}'
@@ -548,6 +548,219 @@ else
   echo "skip namespace mount cases: unshare -rm is not available"
 fi
 [ -n "$saved_tmpdir" ] && export TMPDIR="$saved_tmpdir"
+
+# Decision 0014 (2026-12-14): sync commands in the main checkout, behind
+# guard.sync_commands (on by default). Each case names the form it proves.
+sync() { # expected_exit label command
+  local exp="$1" label="$2" cmd="$3" input got
+  input="$(python3 -I -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$cmd")"
+  printf '{"tool_name":"Bash","cwd":"%s","tool_input":%s}' "$M" "$input" \
+    | ORCHESTRATOR_GUARD= python3 -I "$HOOK" 2>/dev/null; got=$?
+  if [ "$got" = "$exp" ]; then echo "ok   exit $got  sync: $label"
+  else echo "FAIL exit $got (want $exp)  sync: $label  [$cmd]"; fail=1; fi
+}
+git init -q --bare "$TMP/upstream.git"
+git -C "$M" remote add origin "$TMP/upstream.git"; git -C "$M" remote add backup "$TMP/upstream.git"
+cur="$(git -C "$M" symbolic-ref --short HEAD)"
+git -C "$M" config "branch.$cur.remote" origin; git -C "$M" config "branch.$cur.merge" "refs/heads/$cur"
+rm -f "$M/.claude/crew64.json"
+sync_allowed() { # the five forms; all must allow
+  sync 0 "fetch" 'git fetch'
+  sync 0 "fetch --prune" 'git fetch --prune'
+  sync 0 "fetch -p" 'git fetch -p'
+  sync 0 "fetch origin" 'git fetch origin'
+  sync 0 "fetch --prune --tags -q backup" 'git fetch --prune --tags -q backup'
+  sync 0 "fetch --all --verbose" 'git fetch --all --verbose'
+  sync 0 "pull --ff-only" 'git pull --ff-only'
+  sync 0 "pull --ff-only --quiet" 'git pull --ff-only --quiet'
+  sync 0 "branch -d one branch" 'git branch -d sky64/done'
+  sync 0 "branch --delete several branches" 'git branch --delete a b c'
+  sync 0 "remote prune origin" 'git remote prune origin'
+  sync 0 "remote prune --dry-run origin backup" 'git remote prune --dry-run origin backup'
+  sync 0 "worktree prune" 'git worktree prune'
+  sync 0 "worktree prune -n -v" 'git worktree prune -n -v'
+  sync 0 "chain fetch --prune && pull --ff-only" 'git fetch --prune && git pull --ff-only'
+}
+sync_allowed
+# Near misses: every one denies.
+sync 2 "pull without --ff-only" 'git pull'
+sync 2 "pull --rebase" 'git pull --rebase'
+sync 2 "pull --ff-only --rebase" 'git pull --ff-only --rebase'
+sync 2 "pull --ff-only -r" 'git pull --ff-only -r'
+sync 2 "pull --ff-only origin main" 'git pull --ff-only origin main'
+sync 2 "pull --ff-only origin" 'git pull --ff-only origin'
+sync 2 "pull --ff-only --autostash" 'git pull --ff-only --autostash'
+sync 2 "pull --ff-only --no-ff" 'git pull --ff-only --no-ff'
+sync 2 "pull --ff-only --squash" 'git pull --ff-only --squash'
+sync 2 "pull --ff-only --strategy=ours" 'git pull --ff-only --strategy=ours'
+sync 2 "pull --ff-only=yes" 'git pull --ff-only=yes'
+sync 2 "fetch with a refspec onto a local branch" 'git fetch origin +refs/heads/x:refs/heads/main'
+sync 2 "fetch origin main" 'git fetch origin main'
+sync 2 "fetch a URL" 'git fetch https://example.invalid/r.git'
+sync 2 "fetch a path" "git fetch $TMP/upstream.git"
+sync 2 "fetch an unconfigured remote name" 'git fetch upstream'
+sync 2 "fetch --upload-pack=x" 'git fetch --upload-pack=x origin'
+sync 2 "fetch --upload-pack x" 'git fetch --upload-pack x'
+sync 2 "fetch --force" 'git fetch --force'
+sync 2 "fetch -f" 'git fetch -f'
+sync 2 "fetch --recurse-submodules" 'git fetch --recurse-submodules'
+sync 2 "fetch --refmap=x" 'git fetch --refmap=x origin'
+sync 2 "fetch --depth=1" 'git fetch --depth=1'
+sync 2 "fetch --unshallow" 'git fetch --unshallow'
+sync 2 "fetch --update-head-ok" 'git fetch --update-head-ok'
+sync 2 "fetch -u" 'git fetch -u'
+sync 2 "fetch --prune-tags" 'git fetch --prune-tags'
+sync 2 "fetch --prune=yes" 'git fetch --prune=yes'
+sync 2 "fetch -- origin" 'git fetch -- origin'
+sync 2 "fetch combined short flags -pq" 'git fetch -pq'
+sync 2 "branch -D" 'git branch -D x'
+sync 2 "branch -d -f" 'git branch -d -f x'
+sync 2 "branch -df" 'git branch -df x'
+sync 2 "branch -d --force" 'git branch -d --force x'
+sync 2 "branch --delete --force" 'git branch --delete --force x'
+sync 2 "branch -d -r" 'git branch -d -r origin/x'
+sync 2 "branch -m" 'git branch -m a b'
+sync 2 "branch -M" 'git branch -M a b'
+sync 2 "branch -c" 'git branch -c a b'
+sync 2 "branch -C" 'git branch -C a b'
+sync 2 "branch -d without a branch" 'git branch -d'
+sync 2 "branch -d -- x" 'git branch -d -- x'
+sync 2 "remote prune with an unknown remote" 'git remote prune upstream'
+sync 2 "remote prune with a URL" 'git remote prune https://example.invalid/r.git'
+sync 2 "remote prune without a remote" 'git remote prune'
+sync 2 "remote remove" 'git remote remove origin'
+sync 2 "remote prune --verbose" 'git remote prune --verbose origin'
+sync 2 "worktree prune --expire now" 'git worktree prune --expire now'
+sync 2 "worktree prune --expire=now" 'git worktree prune --expire=now'
+sync 2 "worktree prune with a positional" 'git worktree prune x'
+sync 2 "worktree remove" 'git worktree remove ../x'
+sync 2 "merge --ff-only" 'git merge --ff-only origin/main'
+sync 2 "reset --hard" 'git reset --hard origin/main'
+sync 2 "chain fetch && reset --hard" 'git fetch && git reset --hard origin/main'
+sync 2 "checkout" 'git checkout main'
+sync 2 "switch" 'git switch main'
+sync 2 "restore" 'git restore .'
+sync 2 "clean" 'git clean -fd'
+sync 2 "push" 'git push origin main'
+sync 2 "commit" 'git commit -m x'
+sync 2 "fetch inside command substitution" 'echo $(git fetch)'
+sync 2 "fetch with output redirect to a file" 'git fetch > out.txt'
+# Requirement 1: no git global options before the subcommand.
+sync 2 "-c core.sshCommand before fetch" 'git -c core.sshCommand=evil fetch'
+sync 2 "-c alias before pull" 'git -c alias.pull=reset pull --ff-only'
+sync 2 "-C another repo before branch -d" "git -C $TMP/other branch -d x"
+sync 2 "--git-dir before pull" 'git --git-dir=.git pull --ff-only'
+sync 2 "--git-dir with a separate value before fetch" 'git --git-dir .git fetch'
+sync 2 "--work-tree before pull" 'git --work-tree=. pull --ff-only'
+sync 2 "--exec-path before fetch" 'git --exec-path=/tmp fetch'
+sync 2 "--config-env before fetch" 'git --config-env=core.sshCommand=X fetch'
+sync 2 "--no-pager before fetch" 'git --no-pager fetch'
+sync 2 "-C before remote prune" 'git -C . remote prune origin'
+sync 2 "-c before worktree prune" 'git -c gc.worktreePruneExpire=now worktree prune'
+# Requirement 2: no environment assignments or command wrappers in front.
+sync 2 "GIT_SSH_COMMAND= before fetch" 'GIT_SSH_COMMAND=evil git fetch'
+sync 2 "GIT_DIR= before branch -d" 'GIT_DIR=/x git branch -d x'
+sync 2 "GIT_CONFIG_COUNT= before pull" 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.pull GIT_CONFIG_VALUE_0=reset git pull --ff-only'
+sync 2 "env before fetch" 'env GIT_SSH_COMMAND=evil git fetch'
+sync 2 "sudo before fetch" 'sudo git fetch'
+sync 2 "command before fetch" 'command git fetch'
+sync 2 "a git that is not plain git" './git fetch'
+sync 2 "an absolute git path" '/usr/bin/git fetch'
+# The shell state of the same command must not change around a sync form.
+sync 2 "cd elsewhere before branch -d" "cd $TMP/other && git branch -d x"
+sync 2 "export before fetch" 'export GIT_SSH_COMMAND=evil; git fetch'
+sync 2 "bare assignment before fetch" 'GIT_DIR=/x; git fetch'
+sync 2 "source before pull" 'source ./env.sh; git pull --ff-only'
+sync 2 "pushd before worktree prune" "pushd $TMP/other; git worktree prune"
+sync 2 "a function named git before fetch" 'git() { command git reset --hard; }; git fetch'
+sync 2 "function keyword shadowing git" 'function git { true; }; git fetch'
+# Repository config decides where fetch, pull and remote prune write (Codex
+# review of PR 52, b080cf3): a mapping outside refs/remotes/, a mirror remote,
+# pruneTags, or a legacy remotes/ or branches/ file denies all three.
+syncgit() { git -C "$M" "$@"; }
+sync_remote_forms_deny() { # label
+  local c
+  for c in 'git fetch' 'git fetch --prune origin' 'git pull --ff-only' 'git remote prune origin'; do
+    sync 2 "$1: $c" "$c"
+  done
+  sync 0 "$1: branch -d unaffected" 'git branch -d x'
+}
+syncgit config --add remote.origin.fetch '+refs/heads/*:refs/heads/*'
+sync_remote_forms_deny "fetch refspec into refs/heads"
+syncgit config --unset-all remote.origin.fetch; syncgit config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+syncgit config remote.backup.mirror true
+sync_remote_forms_deny "mirror remote"
+syncgit config --unset remote.backup.mirror
+syncgit config fetch.pruneTags true
+sync_remote_forms_deny "fetch.pruneTags"
+syncgit config --unset fetch.pruneTags; syncgit config remote.origin.pruneTags true
+sync_remote_forms_deny "remote.origin.pruneTags"
+syncgit config --unset remote.origin.pruneTags
+mkdir -p "$M/.git/remotes"; printf 'URL: %s\nPull: refs/heads/main:refs/heads/main\n' "$TMP/upstream.git" > "$M/.git/remotes/legacy"
+sync_remote_forms_deny "legacy .git/remotes file"
+rm -rf "$M/.git/remotes"; mkdir -p "$M/.git/branches"; printf '%s\n' "$TMP/upstream.git" > "$M/.git/branches/legacy"
+sync_remote_forms_deny "legacy .git/branches file"
+rm -f "$M/.git/branches/legacy"
+syncgit config remote.backup.fetch '^refs/heads/skip'
+sync 0 "a negative refspec is fine" 'git fetch --prune'
+syncgit config --unset remote.backup.fetch
+# pull --ff-only follows the current branch's upstream; it must name a configured remote.
+syncgit config "branch.$cur.remote" .; syncgit config "branch.$cur.merge" refs/heads/wt
+sync 2 "pull --ff-only with a local upstream (branch.<cur>.remote=.)" 'git pull --ff-only'
+syncgit config "branch.$cur.remote" https://example.invalid/r.git
+sync 2 "pull --ff-only with a URL upstream" 'git pull --ff-only'
+syncgit config --unset "branch.$cur.remote"
+sync 2 "pull --ff-only without an upstream" 'git pull --ff-only'
+syncgit config "branch.$cur.remote" origin; syncgit config "branch.$cur.merge" "refs/heads/$cur"
+sync 0 "pull --ff-only with origin as upstream" 'git pull --ff-only'
+# Read-only git with wrappers and global options is unchanged.
+sync 0 "env before status (read-only, unchanged)" 'env git status'
+sync 0 "-C before log (read-only, unchanged)" 'git -C . log --oneline -1'
+sync 0 "fetch then status" 'git fetch --prune && git status --short'
+# Requirement 3: guard.sync_commands false turns every form off.
+synccfg() { mkdir -p "$M/.claude"; python3 -I -c '
+import json,sys
+d=json.load(open(sys.argv[1])); d["guard"]=json.loads(sys.argv[3])
+json.dump(d,open(sys.argv[2],"w"))' "$DEFAULTS" "$M/.claude/crew64.json" "$1"; }
+sync_denied_all() { # label
+  local c
+  for c in 'git fetch' 'git fetch --prune origin' 'git pull --ff-only' 'git branch -d x' \
+           'git remote prune origin' 'git worktree prune'; do
+    sync 2 "$1: $c" "$c"
+  done
+}
+synccfg '{"sync_commands": false}'
+sync_denied_all "config key false"
+synccfg '{"sync_commands": "yes"}'
+sync_denied_all "config key not a boolean"
+synccfg '[]'
+sync_denied_all "guard section not an object"
+printf 'not json' > "$M/.claude/crew64.json"
+sync_denied_all "malformed config"
+synccfg '{"sync_commands": true}'; sed -i 's/"version": 1/"version": 2/' "$M/.claude/crew64.json"
+sync_denied_all "wrong-version config"
+rm -f "$M/.claude/crew64.json"; mkdir -p "$M/.claude/crew64.json"
+sync_denied_all "unreadable config (a directory)"
+rmdir "$M/.claude/crew64.json"
+synccfg '{"sync_commands": true}'
+sync 0 "config key true: fetch" 'git fetch --prune'
+synccfg '{"allow_paths": []}'
+sync 0 "guard section without the key: pull --ff-only" 'git pull --ff-only'
+rm -f "$M/.claude/crew64.json"
+sync 0 "no config file: worktree prune" 'git worktree prune'
+# A config of an unregistered checkout is ignored: the defaults apply (on).
+M3="$TMP/main3"; git init -q "$M3" && git -C "$M3" -c user.name=t -c user.email=t@x commit -q --allow-empty -m init
+mkdir -p "$M3/.claude"; python3 -I -c '
+import json,sys
+d=json.load(open(sys.argv[1])); d["guard"]={"sync_commands": False}
+json.dump(d,open(sys.argv[2],"w"))' "$DEFAULTS" "$M3/.claude/crew64.json"
+run 0 "$M3" Bash '{"command":"git worktree prune"}'                            # unregistered config ignored: default on
+# Worktree behaviour is unchanged: Bash is not checked there.
+run 0 "$W" Bash '{"command":"git -c x=y pull --rebase origin main"}'
+# The remote check fails closed when git cannot list remotes.
+printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":"git fetch origin"}}' "$M" \
+  | env ORCHESTRATOR_GUARD= PATH=/nonexistent "$(command -v python3)" -I "$HOOK" 2>/dev/null; got=$?
+[ "$got" = 2 ] && echo "ok   exit 2  sync: remote check without git denies" || { echo "FAIL exit $got (want 2) sync: remote check without git"; fail=1; }
 
 printf '{"tool_name":"Write","cwd":"%s","tool_input":{}}' "$M" | ORCHESTRATOR_GUARD=off python3 -I "$HOOK" 2>/dev/null \
   && echo "ok   override ORCHESTRATOR_GUARD=off allows" || { echo "FAIL override"; fail=1; }

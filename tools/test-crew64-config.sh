@@ -352,4 +352,25 @@ print(c.allow_paths(None), c.allow_paths({"guard": {"allow_paths": "/x"}}))' "$R
 [ "$out" = "[] []" ] && ok "allow_paths without a config or with a bad shape → empty" || bad "allow_paths empty: $out"
 rm -f "$M/.claude/crew64.json"
 
+# 29. decision 0014 (2026-12-14): guard.sync_commands, a boolean, on by default.
+# check validates it; sync_commands() reads true for a missing key or no config
+# and false for any value that is not a boolean or a guard that is not an object.
+for v in '{"sync_commands": true}' '{"sync_commands": false}' '{"allow_paths": [], "sync_commands": false}'; do
+  setguard "$v"
+  out="$(run "$M" check "$M/.claude/crew64.json")"; rc=$?
+  [ "$rc" = 0 ] && [ -z "$out" ] && ok "check guard $v → exit 0" || bad "check guard $v: rc=$rc out=$out"
+done
+for v in '{"sync_commands": "true"}' '{"sync_commands": 1}' '{"sync_commands": null}' '{"sync_commands": "off"}'; do
+  setguard "$v"
+  out="$(run "$M" check "$M/.claude/crew64.json")"; rc=$?
+  [ "$rc" = 1 ] && case "$out" in *"guard.sync_commands must be true or false"*) true;; *) false;; esac && ok "check guard $v → exit 1" || bad "check guard $v: rc=$rc out=$out"
+done
+out="$(python3 -I -c '
+import sys; sys.path.insert(0, sys.argv[1]); import crew64_config as c
+cases = [None, {}, {"guard": {}}, {"guard": {"sync_commands": True}}, {"guard": {"sync_commands": False}},
+         {"guard": {"sync_commands": "yes"}}, {"guard": {"sync_commands": 1}}, {"guard": []}, {"guard": None}]
+print(" ".join(str(c.sync_commands(x)) for x in cases))' "$ROOT/tools" 2>&1)"
+[ "$out" = "True True True True False False False False False" ] && ok "sync_commands: absent on, false off, wrong type off" || bad "sync_commands: $out"
+rm -f "$M/.claude/crew64.json"
+
 exit $fail
