@@ -25,11 +25,15 @@ Decision rules:
   default): git fetch [--prune|-p|--tags|--all|-q|-v] [<configured remote>],
   git pull --ff-only [-q|-v], git branch -d|--delete <branch>...,
   git remote prune [-n] <configured remote>..., git worktree prune [-n] [-v].
-  Only as a plain "git <subcommand>": no global options, no environment
-  assignment, no wrapper, and no segment of the same command that changes
-  the shell's directory or environment (is_sync_segment, changes_shell_state).
-  Repository config must not make fetch, pull or remote prune write outside
-  refs/remotes/ (SyncContext). Everything else about git there is unchanged.
+  The base decision is made first, exactly as before 0014 (base_bash_reason);
+  only a command it denies can be allowed, and only when the raw command
+  text passes positive lists (sync_command_ok, SYNC_LEXEME): every word
+  literal for Bash (letters, digits, . _ / @ + -), operators && || ; newline
+  |, redirects 2>&1 >/dev/null 2>/dev/null, and every segment a plain
+  "git <subcommand>" sync form, a read-only git command with no global
+  option, or head, tail or grep after a pipe. Repository config must not
+  make fetch, pull or remote prune write outside refs/remotes/
+  (SyncContext). Everything else about git there is unchanged.
 - Malformed hook input (not JSON, not an object, no tool_name) is denied.
 
 Bash parsing: the whole command is tokenized once with shlex in POSIX mode
@@ -520,16 +524,42 @@ SYNC_BRANCH_DELETE = {"-d", "--delete"}
 SYNC_REMOTE_PRUNE_FLAGS = {"-n", "--dry-run"}
 SYNC_WORKTREE_PRUNE_FLAGS = {"-n", "--dry-run", "-v", "--verbose"}
 SYNC_SUBCOMMANDS = {"fetch", "pull", "branch", "remote", "worktree"}
-# A segment starting with one of these, or with a VAR=value assignment, can
-# change the directory or environment a later git sees, so a command that
-# holds one gets no sync allowance at all.
-SHELL_STATE_COMMANDS = {
-    "cd", "pushd", "popd", "export", "declare", "typeset", "local",
-    "readonly", "set", "unset", "source", ".", "eval", "exec", "alias",
-    "builtin", "command", "enable", "hash", "shopt", "trap",
-    "function", "{",  # a function definition can shadow git
-}
-ASSIGNMENT = re.compile(r"^\w+=")
+# Correction cycle 1 (Codex review of c4c60e4). The allowance reads the raw
+# command text, never shlex tokens, because Bash expands and interprets the
+# text after the hook has decided. A command earns the allowance only when the
+# whole text is one of these lexemes, in order:
+# - a word of SYNC_WORD_CHARS only. Nothing in the set is special to Bash: no
+#   $ (expansion, $'...'), backtick, backslash or quote, no * ? [ ] (globs),
+#   { } (braces), ~ (tilde), ! (history), # (comment), = (assignment), ( ) or
+#   < > outside the redirects below. A word is then exactly the argv entry
+#   Bash passes, so a branch whose name needs other characters is simply not
+#   deletable through the allowance;
+# - spaces and tabs;
+# - an operator from SYNC_OPERATORS: && || ; newline |. No &, no |&, no
+#   parentheses, so no background job, subshell, group or function definition;
+# - a redirect from SYNC_REDIRECTS, followed by a blank, an operator or the
+#   end. No input redirect, here-document, here-string or file target.
+# Every segment between operators must then be one of: a sync form (plain
+# "git <subcommand>", see sync_form_ok); a read-only git command with the
+# subcommand right after "git" (git_reason is None, no global option); or, only
+# after a "|", an output filter from SYNC_FILTERS. head, tail and grep are
+# external programs, not builtins: they read their input and write standard
+# output, and cannot set a variable, define a function, change directory or
+# write a file, so nothing they do changes what a later git resolves to. Every
+# builtin or keyword that can assign or define (printf -v, read, mapfile,
+# declare, let, getopts, eval, source, ., cd, export, coproc, function and the
+# rest) is outside the list because the list is positive.
+SYNC_WORD_CHARS = "A-Za-z0-9._/@+-"
+SYNC_OPERATORS = ("&&", "||", ";", "\n", "|")
+SYNC_REDIRECTS = ("2>&1", ">/dev/null", "2>/dev/null")
+SYNC_FILTERS = {"head", "tail", "grep"}
+_SYNC_END = r"(?=[ \t\n;&|]|\Z)"
+SYNC_LEXEME = re.compile(
+    r"(?P<blank>[ \t]+)"
+    r"|(?P<op>&&|\|\||;|\n|\|)"
+    r"|(?P<redirect>2>&1|2>/dev/null|>/dev/null)" + _SYNC_END
+    + r"|(?P<word>[" + SYNC_WORD_CHARS + r"]+)" + _SYNC_END
+)
 # Where fetch, pull and remote prune write is decided by repository config as
 # well as argv (Codex review of PR 52; b080cf3 dropped the 0.12.0 fetch
 # allowance for this). Keys as git config --get-regexp prints them: section
@@ -647,10 +677,6 @@ def sync_form_ok(args_after_git, ctx: SyncContext) -> bool:
     return False
 
 
-def changes_shell_state(argv) -> bool:
-    return bool(argv) and (argv[0] in SHELL_STATE_COMMANDS or bool(ASSIGNMENT.match(argv[0])))
-
-
 def is_sync_segment(argv, ctx) -> bool:
     """A plain sync form: argv[0] is exactly "git", the subcommand is the very
     next token (no global options), and nothing was stripped in front."""
@@ -678,9 +704,57 @@ def git_reason(argv):
     return f"git {sub} is not in the read-only list"
 
 
-def segment_reason(argv, ctx=None):
-    if is_sync_segment(argv, ctx):
+def literal_segments(cmd: str):
+    """[(operator before the segment, words)] when the raw text is made of the
+    SYNC_LEXEME lexemes only, else None. Redirects are dropped: each is one of
+    SYNC_REDIRECTS. An empty segment is None."""
+    text = cmd.strip(" \t\n")
+    segments, words, before, pos = [], [], "", 0
+    while pos < len(text):
+        m = SYNC_LEXEME.match(text, pos)
+        if m is None:
+            return None
+        pos = m.end()
+        if m.lastgroup == "word":
+            words.append(m.group())
+        elif m.lastgroup == "op":
+            if not words:
+                return None
+            segments.append((before, words))
+            words, before = [], m.group()
+    if not words:
         return None
+    segments.append((before, words))
+    return segments
+
+
+def literal_segment_ok(before: str, words) -> bool:
+    """One segment of a literal command: a read-only git command with the
+    subcommand right after git, or an output filter right after a pipe."""
+    if words[0] == "git":
+        return len(words) >= 2 and not words[1].startswith("-") and git_reason(words) is None
+    return before == "|" and words[0] in SYNC_FILTERS
+
+
+def sync_command_ok(cmd: str, ctx) -> bool:
+    """True when the whole raw command earns the sync allowance: every lexeme,
+    operator and redirect on the allow lists above, at least one sync form,
+    and every other segment a read-only git command or a filter after |."""
+    if ctx is None or not ctx.enabled:
+        return False
+    segments = literal_segments(cmd)
+    if segments is None:
+        return False
+    found = False
+    for before, words in segments:
+        if is_sync_segment(words, ctx):
+            found = True
+        elif not literal_segment_ok(before, words):
+            return False
+    return found
+
+
+def segment_reason(argv):
     argv = strip_wrappers(argv)
     if not argv:
         return None
@@ -698,6 +772,15 @@ def segment_reason(argv, ctx=None):
 
 
 def bash_reason(cmd: str, ctx=None):
+    """The base decision first, exactly as before decision 0014; only a
+    command it denies can then be allowed, and only by sync_command_ok."""
+    reason = base_bash_reason(cmd)
+    if reason is not None and sync_command_ok(cmd, ctx):
+        return None
+    return reason
+
+
+def base_bash_reason(cmd: str):
     try:
         tokens = tokenize(cmd)
         if is_single_orca_cli(tokens):
@@ -708,10 +791,8 @@ def bash_reason(cmd: str, ctx=None):
     for pat in PYTHON_WRITE_PATTERNS:
         if re.search(pat, cmd):
             return f"matches write pattern: {pat}"
-    if ctx is not None and any(changes_shell_state(argv) for argv in commands):
-        ctx = None
     for argv in commands:
-        reason = segment_reason(argv, ctx)
+        reason = segment_reason(argv)
         if reason:
             return reason
     for target in targets:

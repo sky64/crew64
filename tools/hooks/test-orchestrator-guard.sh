@@ -717,6 +717,159 @@ sync 0 "pull --ff-only with origin as upstream" 'git pull --ff-only'
 sync 0 "env before status (read-only, unchanged)" 'env git status'
 sync 0 "-C before log (read-only, unchanged)" 'git -C . log --oneline -1'
 sync 0 "fetch then status" 'git fetch --prune && git status --short'
+# Correction cycle 1 (Codex review of c4c60e4): the allowance reads the raw
+# command text, because Bash expands and interprets it after the hook.
+# Blocker 1: every token of a sync command must be literal for Bash.
+sync 2 "expansion into a force flag: branch -d \${missing:--D}" 'git branch -d ${missing:--D} victim'
+sync 2 "expansion: branch -d \$x" 'git branch -d $x'
+sync 2 "expansion: branch -d \"\$x\"" 'git branch -d "$x"'
+sync 2 "ANSI-C quoting: branch -d \$'\\x2dD'" "git branch -d \$'\\x2dD' victim"
+sync 2 "glob operand: branch -d vic*" 'git branch -d vic*'
+sync 2 "glob operand: branch -d vic?im" 'git branch -d vic?im'
+sync 2 "glob operand: branch -d [v]ictim" 'git branch -d [v]ictim'
+sync 2 "brace expansion: branch -d {a,-D}" 'git branch -d {a,-D} victim'
+sync 2 "tilde: fetch ~" 'git fetch ~'
+sync 2 "backslash-escaped flag: branch -d \\-D" 'git branch -d \-D victim'
+sync 2 "double-quoted flag: branch -d \"-D\"" 'git branch -d "-D" victim'
+sync 2 "single-quoted flag: branch -d '--force'" "git branch -d '--force' victim"
+sync 2 "quoted remote: fetch \"origin\"" 'git fetch "origin"'
+sync 2 "history expansion: fetch !!" 'git fetch !!'
+sync 2 "comment: fetch # x" 'git fetch # x'
+sync 2 "expansion in another git segment" 'git log ${PATH:=/tmp/evil} && git fetch'
+sync 2 "process substitution" 'git fetch <(true)'
+# Blocker 2: every other segment, operator and redirect must be on the allow lists.
+sync 2 "printf -v PATH before fetch" 'printf -v PATH %s /tmp/evil; git fetch'
+sync 2 "read -r PATH before fetch" 'read -r PATH < /tmp/path; git fetch'
+sync 2 "mapfile before fetch" 'mapfile -t PATH < /tmp/path; git fetch'
+sync 2 "declare before fetch" 'declare PATH=/tmp/evil; git fetch'
+sync 2 "let before fetch" 'let x=1; git fetch'
+sync 2 "getopts before fetch" 'getopts a PATH; git fetch'
+sync 2 "cd before fetch" 'cd /tmp; git fetch'
+sync 2 "echo before fetch (not a filter)" 'echo x; git fetch'
+sync 2 "function definition: git ( ) ( ... )" 'git ( ) ( printf ran > /tmp/function-marker ) ; git fetch'
+sync 2 "function definition: git () ( ... )" 'git () ( true ); git fetch'
+sync 2 "function definition: git() { ...; }" 'git() { true; }; git fetch'
+sync 2 "function definition: function git ( )" 'function git ( ) { true; }; git fetch'
+sync 2 "function definition: function git" 'function git { true; }; git fetch'
+sync 2 "subshell around fetch" '(git fetch)'
+sync 2 "here-document into fetch" $'git fetch <<EOF\nx\nEOF'
+sync 2 "here-string into fetch" 'git fetch <<< x'
+sync 2 "input redirect on fetch" 'git fetch < /tmp/x'
+sync 2 "background fetch" 'git fetch &'
+sync 2 "pipe into tee" 'git fetch 2>&1 | tee /tmp/x'
+sync 2 "filter before a pipe" 'tail -5 && git fetch'
+sync 2 "output redirect to /tmp on fetch" 'git fetch > /tmp/fetch.log'
+sync 2 "redirect without a space: fetch>/dev/null" 'git fetch>/dev/null'
+sync 2 "non-read-only git segment" 'git fetch && git tag x'
+sync 2 "global option on a read-only git segment" 'git fetch && git -C /tmp status'
+sync 2 "carriage return" $'git fetch\r'
+# The allowance itself rejects keyword forms. The base hook (83fcc11) already
+# allows "{ git push; }" and "if ...; then git push; fi" because the first word
+# hides the command; that pre-existing gap is out of this change's scope, so
+# these cases test sync_command_ok directly instead of the hook's exit code.
+python3 -I - "$HOOK" "$M" <<'PYEOF' || fail=1
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1])
+guard = importlib.util.module_from_spec(spec); spec.loader.exec_module(guard)
+ctx = guard.SyncContext(True, sys.argv[2])
+cases = {
+    "brace group around fetch": "{ git fetch; }",
+    "if around fetch": "if true; then git fetch; fi",
+    "while around fetch": "while false; do git fetch; done",
+    "negation before fetch": "! git fetch",
+    "time before fetch": "time git fetch",
+    "coproc fetch": "coproc git fetch",
+    "subshell around fetch": "(git fetch)",
+}
+for label, cmd in cases.items():
+    ok = guard.sync_command_ok(cmd, ctx)
+    print(("FAIL" if ok else "ok  ") + "  sync_command_ok rejects: " + label)
+    if ok:
+        sys.exit(1)
+for label, cmd in {"fetch": "git fetch", "fetch && pull": "git fetch --prune && git pull --ff-only"}.items():
+    ok = guard.sync_command_ok(cmd, ctx)
+    print(("ok  " if ok else "FAIL") + "  sync_command_ok accepts: " + label)
+    if not ok:
+        sys.exit(1)
+PYEOF
+# What stays allowed.
+sync 0 "fetch piped to tail" 'git fetch --prune 2>&1 | tail -5'
+sync 0 "fetch piped to head and grep" 'git fetch -v 2>&1 | grep origin | head -3'
+sync 0 "fetch quiet to /dev/null" 'git fetch -q >/dev/null 2>&1'
+sync 0 "fetch errors to /dev/null" 'git fetch 2>/dev/null'
+sync 0 "newline-separated sync forms" $'git fetch --prune\ngit pull --ff-only'
+sync 0 "fetch; log" 'git fetch; git log --oneline -3'
+sync 0 "fetch || status" 'git fetch || git status'
+# End-to-end (Codex review of c4c60e4): ask the hook about the exact command
+# in a throwaway repository, then run allowed commands with bash -c and check
+# that they did what the decision assumed. Local paths only, no network.
+e2e_hook() { # cwd command -> hook exit code
+  local input
+  input="$(python3 -I -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")"
+  printf '{"tool_name":"Bash","cwd":"%s","tool_input":%s}' "$1" "$input" \
+    | env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 ORCHESTRATOR_GUARD= python3 -I "$HOOK" 2>/dev/null
+}
+e2e_run() { # cwd command: run as Bash would, with the clean git config
+  (cd "$1" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash --noprofile --norc -c "$2") >/dev/null 2>&1
+}
+e2e_check() { # label condition...
+  local label="$1"; shift
+  if "$@"; then echo "ok   e2e: $label"; else echo "FAIL e2e: $label"; fail=1; fi
+}
+e2e_expect() { # expected_exit label cwd command
+  local got; e2e_hook "$3" "$4"; got=$?
+  if [ "$got" = "$1" ]; then echo "ok   exit $got  e2e: $2"
+  else echo "FAIL exit $got (want $1)  e2e: $2  [$4]"; fail=1; fi
+}
+E="$(mktemp -d)"
+(
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  git init -q --bare -b main "$E/up.git"
+  git init -q -b main "$E/seed" && git -C "$E/seed" commit -q --allow-empty -m base
+  git -C "$E/seed" push -q "$E/up.git" main
+  git clone -q "$E/up.git" "$E/repo"
+  git -C "$E/repo" branch merged
+  for b in victim victim2; do
+    git -C "$E/repo" checkout -q -b "$b" && git -C "$E/repo" commit -q --allow-empty -m "unmerged $b"
+  done
+  git -C "$E/repo" checkout -q main
+  git -C "$E/seed" commit -q --allow-empty -m upstream && git -C "$E/seed" push -q "$E/up.git" main
+  mkdir "$E/evil"
+  printf '#!/bin/sh\n: > %s/evil-ran\n' "$E" > "$E/evil/git"; chmod +x "$E/evil/git"
+  printf '%s\n' "$E/evil" > "$E/path"
+)
+R="$E/repo"
+has_branch() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$R" rev-parse -q --verify "refs/heads/$1" >/dev/null; }
+no_branch() { ! has_branch "$1"; }
+no_file() { [ ! -e "$1" ]; }
+# Blocker 1: the expansion would have force-deleted an unmerged branch.
+e2e_expect 2 "branch -d \${missing:--D} victim is denied" "$R" 'git branch -d ${missing:--D} victim'
+e2e_run "$R" 'git branch -d ${missing:--D} victim2'
+e2e_check "the denied form really force-deletes under bash (victim2 gone)" no_branch victim2
+e2e_expect 0 "plain branch -d victim is allowed" "$R" 'git branch -d victim'
+e2e_run "$R" 'git branch -d victim'
+e2e_check "allowed branch -d leaves the unmerged branch" has_branch victim
+e2e_expect 0 "branch -d merged is allowed" "$R" 'git branch -d merged'
+e2e_run "$R" 'git branch -d merged'
+e2e_check "allowed branch -d deletes the merged branch" no_branch merged
+# Blocker 2: PATH set by a builtin would run another git.
+e2e_expect 2 "printf -v PATH before fetch is denied" "$R" "printf -v PATH %s $E/evil; git fetch"
+e2e_expect 2 "read -r PATH before fetch is denied" "$R" "read -r PATH < $E/path; git fetch"
+e2e_run "$R" "read -r PATH < $E/path; git fetch"
+e2e_check "the denied form really runs the other git" test -e "$E/evil-ran"
+rm -f "$E/evil-ran"
+e2e_expect 2 "git ( ) ( ... ) function definition is denied" "$R" "git ( ) ( printf ran > $E/function-marker ) ; git fetch"
+e2e_run "$R" "git ( ) ( printf ran > $E/function-marker ) ; git fetch"
+e2e_check "the denied form really calls the function" test -e "$E/function-marker"
+e2e_expect 0 "fetch --prune && pull --ff-only is allowed" "$R" 'git fetch --prune && git pull --ff-only'
+e2e_run "$R" 'git fetch --prune && git pull --ff-only'
+e2e_check "allowed sync ran the real git (main fast-forwarded to origin/main)" \
+  test "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$R" rev-parse main)" = "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$E/up.git" rev-parse main)"
+e2e_check "allowed sync did not run the other git" no_file "$E/evil-ran"
+e2e_expect 0 "fetch --prune 2>&1 | tail -5 is allowed" "$R" 'git fetch --prune 2>&1 | tail -5'
+e2e_run "$R" 'git fetch --prune 2>&1 | tail -5'
+e2e_check "allowed piped fetch did not run the other git" no_file "$E/evil-ran"
+rm -rf "$E"
 # Requirement 3: guard.sync_commands false turns every form off.
 synccfg() { mkdir -p "$M/.claude"; python3 -I -c '
 import json,sys
