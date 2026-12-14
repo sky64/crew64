@@ -33,6 +33,12 @@ Rules:
   "~/" paths outside any repository that the orchestrator guard lets the file
   write tools reach. "~" expands from the password database, never $HOME,
   and there is no environment override: only the trusted file grants them.
+- Guard sync commands (decision 0014, 2026-12-14): guard.sync_commands is a
+  boolean, on when absent, that lets the orchestrator guard allow git fetch,
+  git pull --ff-only, git branch -d, git remote prune and git worktree prune
+  in the main checkout. No environment override. A value that is not a
+  boolean, or a guard that is not an object, reads as off; the guard also
+  reads off when the trusted config file exists but cannot be read.
 """
 import json
 import os
@@ -414,6 +420,21 @@ def allow_paths(cfg, home=None) -> list:
     return out
 
 
+def sync_commands(cfg) -> bool:
+    """guard.sync_commands from a parsed config (decision 0014). No config,
+    no guard section or no key: the shipped default, on. A guard that is not
+    an object or a value that is not a boolean: off (fail closed)."""
+    if not isinstance(cfg, dict) or "guard" not in cfg:
+        return True
+    section = cfg["guard"]
+    if not isinstance(section, dict):
+        return False
+    if "sync_commands" not in section:
+        return True
+    value = section["sync_commands"]
+    return value if isinstance(value, bool) else False
+
+
 def check(data) -> list:
     """Problems with a parsed config; empty list means valid."""
     problems = []
@@ -470,15 +491,18 @@ def check(data) -> list:
         guard = data.get("guard")
         if not isinstance(guard, dict):
             problems.append("guard must be an object")
-        elif "allow_paths" in guard:
-            entries = guard["allow_paths"]
-            if not isinstance(entries, list):
-                problems.append("guard.allow_paths must be a list of paths")
-            else:
-                for i, entry in enumerate(entries):
-                    why = _allow_path_problem(entry)
-                    if why:
-                        problems.append(f"guard.allow_paths[{i}] {why}")
+        else:
+            if "allow_paths" in guard:
+                entries = guard["allow_paths"]
+                if not isinstance(entries, list):
+                    problems.append("guard.allow_paths must be a list of paths")
+                else:
+                    for i, entry in enumerate(entries):
+                        why = _allow_path_problem(entry)
+                        if why:
+                            problems.append(f"guard.allow_paths[{i}] {why}")
+            if "sync_commands" in guard and not isinstance(guard["sync_commands"], bool):
+                problems.append("guard.sync_commands must be true or false")
     gateway = data.get("gateway")
     if not isinstance(gateway, dict) or gateway.get("kind") not in METERING_KINDS:
         problems.append(f"gateway.kind must be one of {', '.join(METERING_KINDS)}")
