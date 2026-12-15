@@ -58,15 +58,21 @@ def git(cwd, *args):
 
 def options(command):
     """Read Orca option values without evaluating shell input or saving message text."""
-    # Only inspect the invocation. A heredoc's subsequent lines are arbitrary
-    # message text, possibly containing unmatched quotes or flag-like strings.
-    header = command.replace("\\\n", "").partition("\n")[0]
-    tokens = shlex.shlex(header, posix=True, punctuation_chars=";&|")
+    # In a quoted cat substitution, the heredoc contents have their own
+    # quoting rules. Mask them before lexing the surrounding command.
+    command = re.sub(
+        r'''"\$\(cat[ \t]+<<-?[ \t]*(['"]?)(\w+)\1[ \t]*\n'''
+        r'''(?s:.*?)^\t*\2\n[ \t]*\)"''',
+        '""', command, flags=re.MULTILINE)
+    # A bare newline ends the invocation before any stdin heredoc. Quoted
+    # newlines belong to one argument, so options after a body still count.
+    tokens = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=";&|\n")
+    tokens.whitespace = " \t\r"
     tokens.whitespace_split = True
     flags = {}
     try:
         for arg in tokens:
-            if arg in (";", "&", "&&", "||", "|"):
+            if arg and all(char in ";&|\n" for char in arg):
                 break
             key, sep, value = arg.partition("=")
             if key in ("--type", "--dispatch", "--dispatch-id", "--to", "--payload",

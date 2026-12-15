@@ -61,6 +61,10 @@ with tempfile.TemporaryDirectory() as folder:
                  "  --dispatch-id ctx_001122aabbcc --body-file - <<'EOF'\n" + body + "\nEOF")
         post('orca orchestration send --type worker_done --dispatch-id ctx_001122aabbcc '
              """--body "$(cat <<'EOF'\nIt's done --dispatch-id ctx_private\nEOF\n)" """)
+        for body in ('"first line\nsecond line"',
+                     """\"$(cat <<'EOF'\nIt's "done" --dispatch-id ctx_private\nEOF\n)\""""):
+            post(f"orca orchestration send --type worker_done --subject done --body {body} "
+                 "--task-id task_bc6badabd939 --dispatch-id ctx_8efb246d616c --outcome succeeded")
         log = (state / "dispatch.jsonl").read_text()
         assert "private" not in log and "ctx_unrelated" not in log
         assert [(r["event"], r["dispatches"]) for r in map(json.loads, log.splitlines())] == [
@@ -71,6 +75,8 @@ with tempfile.TemporaryDirectory() as folder:
             ("worker-done", ["ctx_001122aabbcc"]),
             ("worker-done", ["ctx_001122aabbcc"]),
             ("worker-done", ["ctx_001122aabbcc"]),
+            ("worker-done", ["ctx_8efb246d616c"]),
+            ("worker-done", ["ctx_8efb246d616c"]),
         ]
 
     # Exercise real porcelain output, including both index and worktree columns.
