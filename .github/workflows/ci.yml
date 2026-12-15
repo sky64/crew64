@@ -55,6 +55,8 @@ jobs:
         run: bash tools/hooks/test-orchestrator-guard.sh
       - name: test-crew64-config.sh
         run: bash tools/test-crew64-config.sh
+      - name: Budget hook tests
+        run: python3 -I tools/hooks/test-crew64-budget.py
       - name: ledger tests
         run: bash tools/test-crew64-ledger.sh
       - name: test-bot-scripts.sh

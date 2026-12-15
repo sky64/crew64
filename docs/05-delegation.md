@@ -48,7 +48,7 @@ The ladder table. The ids below are the shipped defaults in `config/crew64.defau
 
 | Role | Rung 0 | Rung 1 | Rung 2 |
 |---|---|---|---|
-| Orchestrator session | not applicable | not applicable | `models.orchestrator` (shipped default `claude-fable-5-2`, the owner's choice on 2026-11-26) |
+| Orchestrator session | not applicable | not applicable | `models.orchestrator` (shipped default `claude-opus-5-5`, the owner's choice on 2026-12-14) |
 | Research and read-only subagents (native, inside the orchestrator; `crew64:scout64` at rung 0 when `features.scout64` is on, otherwise the Agent tool's `model` parameter) | `claude-haiku-5-5` (`haiku`) | `claude-sonnet-5-5` (`sonnet`) | `claude-opus-5-5` (`opus`) |
 | Implementer, Claude worker (Orca `--model`) | `claude-haiku-5-5` | `claude-sonnet-5-5` | `claude-opus-5-5` |
 | Implementer, DeepSeek worker (`dsh` patch overlay named in the brief) | cheapest overlay (`deepseek-flash` today) | standard overlay (`deepseek-v4-pro` today) | only where the host entry's `dsh_profiles` has a non-empty `"2"` name: the strongest overlay on that host, never the rung 0 one; otherwise rung 2 implementation goes to the Claude row |
@@ -91,7 +91,7 @@ Adopted 2026-11-18, see [decision 0009](decisions/0009-process-ladder.md). The t
 
 Adopted 2026-11-17 by owner decision, see [decision 0004](decisions/0004-model-ladder.md).
 
-- A plan is written for a piece of work: a feature, a project phase, anything with more than one task. Writing the plan is delegated: a rung-2 Claude worker writes the plan file from [docs/templates/plan.md](templates/plan.md), running the `plan-tooling` skill for the Tooling table.
+- A plan is written for a piece of work: a feature, a project phase, anything with more than one task. Writing the plan is delegated: use a rung-1 Claude worker (Sonnet 5.5) for routine plans with clear scope and known interfaces, or a rung-2 Claude worker (Opus 5.5) for risky, ambiguous or architecturally complex plans. The selected worker writes the plan file from [docs/templates/plan.md](templates/plan.md), running the `plan-tooling` skill for the Tooling table.
 - The owner approves the plan once, together with its owner-items list. The tasks inside it then dispatch without further approval. A single task outside any plan needs no plan; its brief carries tier and rung, the rung defaults to the tier, and its mode comes from the Process ladder table.
 - Every task row in a plan carries: risk tier, complexity rung, the mode (native or delegated), the model that follows from tier and rung, the tool ids from the Tooling table, acceptance criteria, and the owner item it depends on, if any.
 - Every plan has an **Owner items** section: everything the owner must supply (credentials by name, accounts, decisions, content, approvals), each tied to the task it blocks. The orchestrator asks for these at plan approval, not when a worker is already waiting.
