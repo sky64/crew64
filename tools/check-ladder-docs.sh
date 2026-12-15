@@ -159,7 +159,7 @@ need skills/orchestrator/SKILL.md "Runtime:"
 need skills/orchestrator/SKILL.md "outside that floor are out of scope"
 need docs/05-delegation.md "Runtime:"
 need AGENTS.md "Python 3.13+"
-need .claude-plugin/plugin.json '"version": "0.14.0"'
+need .claude-plugin/plugin.json '"version": "0.15.0"'
 # Field fixes 2026-11-18: briefs travel by --spec-file from the scratchpad.
 need skills/orchestrator/SKILL.md "--spec-file"
 need skills/orchestrator/SKILL.md "the guard allows Write and Edit there"
@@ -291,7 +291,8 @@ need docs/05-delegation.md "never goes back to the DeepSeek row"
 need docs/05-delegation.md "changed the rung 2 DeepSeek cell without such numbers"
 need skills/orchestrator/SKILL.md 'dsh_profiles` has a non-empty `"2"` name'
 need skills/orchestrator/SKILL.md "never back to the DeepSeek row"
-need skills/orchestrator/SKILL.md "rung-2 Claude worker (never the DeepSeek row)"
+need skills/orchestrator/SKILL.md "rung-1 Claude worker (Sonnet 5.5)"
+need skills/orchestrator/SKILL.md "rung-2 Claude worker (Opus 5.5)"
 need docs/templates/plan.md 'names a `"2"` overlay'
 forbid docs/05-delegation.md "not used; rung 2 implementation goes to the Claude row"
 forbid config/examples/orca-solvela.json '"2":'
@@ -325,9 +326,9 @@ need tools/hooks/orchestrator-guard.py "def memory_target"
 need tools/hooks/orchestrator-guard.py "pwd.getpwuid(os.getuid()).pw_dir"
 need docs/05-delegation.md "Claude Code memory files"
 # Orchestrator default and the global CLAUDE.md section.
-need config/crew64.defaults.json '"orchestrator": "claude-fable-5-2"'
-need docs/05-delegation.md "shipped default \`claude-fable-5-2\`"
-need skills/orchestrator/SKILL.md "shipped default \`claude-fable-5-2\`"
+need config/crew64.defaults.json '"orchestrator": "claude-opus-5-5"'
+need docs/05-delegation.md "shipped default \`claude-opus-5-5\`"
+need skills/orchestrator/SKILL.md "shipped default \`claude-opus-5-5\`"
 forbid skills/orchestrator/SKILL.md "claude-fable-5-1"
 need skills/orchestrator/SKILL.md "Agent roles (Orca)"
 need docs/decisions/0010-field-fixes-2026-11-26.md "no such numbers exist yet"

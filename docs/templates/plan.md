@@ -1,6 +1,6 @@
 # <Piece of work> plan
 
-Written by a rung-2 worker; approved once by the owner together with the Owner items below. Tasks then dispatch without further approval. Rules: `docs/05-delegation.md`, "Model ladder", "Process ladder" and "Plans and owner items".
+Written by a rung-1 Claude planner for routine work or rung 2 for complex, ambiguous or risky work; approved once by the owner together with the Owner items below. Tasks then dispatch without further approval. Rules: `docs/05-delegation.md`, "Model ladder", "Process ladder" and "Plans and owner items".
 
 **Spec:** <path to the decision record or design this plan implements>
 
