@@ -2,6 +2,7 @@
 import io
 import json
 import runpy
+import subprocess
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -39,4 +40,43 @@ with tempfile.TemporaryDirectory() as folder:
         rows = (state / "test.jsonl").read_text()
         assert "private" not in rows and len(rows.splitlines()) == 2
         assert not (root / "bad.jsonl").exists()
+        def post(command, **extra):
+            main(dict(data, hook_event_name="PostToolUse", session_id="dispatch",
+                      tool_input={"command": command}, **extra))
+
+        post('orca orchestration send --type status --body "--type worker_done"')
+        post('orca orchestration send --body "--type=worker_done"')
+        assert not (state / "dispatch.jsonl").exists()
+        post('orca orchestration send --from run:abc --type worker_done '
+             '--dispatch-id ctx_845ced715f8d --body "private ctx_unrelated" '
+             '--subject "--dispatch=ctx_unrelated"')
+        post('"$ORCA_CLI_COMMAND" orchestration send --type=worker_done '
+             """--payload '{"dispatchId":"ctx_8ce577fefdcf"}'""")
+        post('orca orchestration worker-release --dispatch dispatch_old')
+        post('orca orchestration worker-start --json', tool_response={
+            "stdout": '{"result":{"dispatchId":"ctx_001122aabbcc"},"private":"omitted"}'})
+        log = (state / "dispatch.jsonl").read_text()
+        assert "private" not in log and "ctx_unrelated" not in log
+        assert [(r["event"], r["dispatches"]) for r in map(json.loads, log.splitlines())] == [
+            ("worker-done", ["ctx_845ced715f8d"]),
+            ("worker-done", ["ctx_8ce577fefdcf"]),
+            ("worker-release", ["dispatch_old"]),
+            ("worker-start", ["ctx_001122aabbcc"]),
+        ]
+
+    # Exercise real porcelain output, including both index and worktree columns.
+    def git(*args):
+        subprocess.run(["git", "-C", folder, *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    (root / "first").write_text("before\n")
+    git("add", "first")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base")
+    (root / "first").write_text("after\n")
+    (root / "second").write_text("staged\n")
+    git("add", "second")
+    with patch.dict(main.__globals__, STATE=state):
+        module["checkpoint"]({"session_id": "git"}, root, 1001, "Stop", "test")
+    assert json.loads((state / "git.jsonl").read_text())["changes"] == [" M first", "A  second"]
 print("Budget boundaries, fallback, dispatch guidance and private checkpoints passed")
