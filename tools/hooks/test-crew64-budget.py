@@ -46,6 +46,7 @@ with tempfile.TemporaryDirectory() as folder:
 
         post('orca orchestration send --type status --body "--type worker_done"')
         post('orca orchestration send --body "--type=worker_done"')
+        post("orca orchestration send --type status --body-file - <<'EOF'\n--type worker_done\nEOF")
         assert not (state / "dispatch.jsonl").exists()
         post('orca orchestration send --from run:abc --type worker_done '
              '--dispatch-id ctx_845ced715f8d --body "private ctx_unrelated" '
@@ -55,6 +56,11 @@ with tempfile.TemporaryDirectory() as folder:
         post('orca orchestration worker-release --dispatch dispatch_old')
         post('orca orchestration worker-start --json', tool_response={
             "stdout": '{"result":{"dispatchId":"ctx_001122aabbcc"},"private":"omitted"}'})
+        for body in ("Review --dispatch-id ctx_private", "It's done"):
+            post("orca orchestration send --type worker_done \\\n"
+                 "  --dispatch-id ctx_001122aabbcc --body-file - <<'EOF'\n" + body + "\nEOF")
+        post('orca orchestration send --type worker_done --dispatch-id ctx_001122aabbcc '
+             """--body "$(cat <<'EOF'\nIt's done --dispatch-id ctx_private\nEOF\n)" """)
         log = (state / "dispatch.jsonl").read_text()
         assert "private" not in log and "ctx_unrelated" not in log
         assert [(r["event"], r["dispatches"]) for r in map(json.loads, log.splitlines())] == [
@@ -62,6 +68,9 @@ with tempfile.TemporaryDirectory() as folder:
             ("worker-done", ["ctx_8ce577fefdcf"]),
             ("worker-release", ["dispatch_old"]),
             ("worker-start", ["ctx_001122aabbcc"]),
+            ("worker-done", ["ctx_001122aabbcc"]),
+            ("worker-done", ["ctx_001122aabbcc"]),
+            ("worker-done", ["ctx_001122aabbcc"]),
         ]
 
     # Exercise real porcelain output, including both index and worktree columns.
