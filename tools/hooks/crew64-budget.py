@@ -61,7 +61,7 @@ def options(command):
     # In a quoted cat substitution, the heredoc contents have their own
     # quoting rules. Mask them before lexing the surrounding command.
     command = re.sub(
-        r'''"\$\(cat[ \t]+<<-?[ \t]*(['"]?)(\w+)\1[ \t]*\n'''
+        r'''"\$\(cat[ \t]+<<-?[ \t]*(['"]?)(\w+)\1(?:[ \t]+#[^\n]*)?[ \t]*\n'''
         r'''(?s:.*?)^\t*\2\n[ \t]*\)"''',
         '""', command, flags=re.MULTILINE)
     # A bare newline ends the invocation before any stdin heredoc. Quoted
@@ -69,10 +69,13 @@ def options(command):
     tokens = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=";&|\n")
     tokens.whitespace = " \t\r"
     tokens.whitespace_split = True
+    # shlex's default comment handler eats the newline and continues into
+    # heredoc stdin. End option parsing at a comment instead.
+    tokens.commenters = ""
     flags = {}
     try:
         for arg in tokens:
-            if arg and all(char in ";&|\n" for char in arg):
+            if arg.startswith("#") or (arg and all(char in ";&|\n" for char in arg)):
                 break
             key, sep, value = arg.partition("=")
             if key in ("--type", "--dispatch", "--dispatch-id", "--to", "--payload",
