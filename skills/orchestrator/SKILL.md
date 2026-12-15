@@ -17,8 +17,8 @@ You run the work in this repository. Its own AGENTS.md and CLAUDE.md say how to 
 1. Make a worktree and work there, not in the main checkout: `orca worktree create --name <task> --parent-worktree active --setup skip --json`.
 2. Make the change, or hand it to a worker (below). Run the repository's checks.
 3. Commit, push and open the pull request from the worktree: `git push -u origin HEAD`, then `gh-bot pr create --fill`. In a worktree git already commits and pushes as the bot. If `features.bot_identity` is `false` in `.claude/crew64.json`, stop after the commit and tell the owner the branch is ready.
-4. Wait for CI: `gh pr checks <n> --watch`. A repository without CI has only your own checks.
-5. Review. A pull request that changes only docs needs none. For code, the foreman64 bot posts one Codex review as a comment within about 15 minutes and mails this session; end your turn and Orca wakes you. The review is advice. Fix what it marks `blocker` if it is real (wrong behaviour that can actually happen, or a security hole) and push; do not wait for a second review of a small fix. If you disagree with a blocker, say why in a comment. Leave `follow-up` items in the thread unless they are quick.
+4. Review. A pull request that changes only docs needs none. Nor does one on a machine with no review automation (`orca automations list` shows no pull request review): skip to step 5. Otherwise a bot posts one Codex review as a comment within about 15 minutes and mails this session; end your turn and Orca wakes you. If you are woken for another reason and it has been longer than that, read the comments yourself and carry on without it if there is none. The review is advice. Fix what it marks `blocker` if it is real (wrong behaviour that can actually happen, or a security hole) and push; do not wait for a second review of a small fix. If you disagree with a blocker, say why in a comment. Leave `follow-up` items in the thread unless they are quick.
+5. Wait for CI on the head you are about to merge, after your last push: `gh pr checks <n> --watch`. A repository without CI has only your own checks.
 6. Merge: `gh-bot pr merge <n> --repo <owner>/<repo> --merge --delete-branch --match-head-commit <head sha>` (use the repository's usual strategy).
 7. Clean up: `orca worktree rm --worktree path:<worktree path>`, then `git pull --ff-only` in the main checkout.
 8. Tell the owner in a few lines: what changed, the pull request link, and anything you did not check.
@@ -27,7 +27,7 @@ You run the work in this repository. Its own AGENTS.md and CLAUDE.md say how to 
 
 The host's entry under `platform.hosts` in `.claude/crew64.json` names the profile: use the last entry of `dsh_profiles`. No entry for this host: use `--agent claude --model claude-sonnet-5-5` on `worker-start` instead, and skip the terminal step.
 
-1. Once per session: `orca orchestration run-create`.
+1. Once per session: `orca orchestration run-create --objective "<what this session is doing>"`.
 2. Write the brief to a file in the scratchpad: "You are the implementer", the goal, the files, the checks to run, and "leave your changes uncommitted".
 3. `orca terminal create --worktree id:<id> --command 'dsh-tui --patch "$HOME/.dsh/patches/<profile>.yml" .' --json`
 4. `orca orchestration worker-start --terminal <handle> --worktree id:<id> --spec-file <brief> --json`, then end your turn. Orca wakes you when the worker reports. Do not poll.
