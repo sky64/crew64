@@ -1,6 +1,5 @@
-# The repository's verification list from AGENTS.md ("Verification for this
-# repository"). Branch protection requires the job named `ci`, so the job
-# name must stay exactly `ci` (decision 0011).
+# The repository's checks from AGENTS.md. Branch protection requires the job
+# named `ci`, so the job name must stay exactly `ci`.
 #
 # `claude plugin validate .` is not run here: the Claude Code CLI is not on
 # the runner. It stays a local step for changes to plugin files.
@@ -51,21 +50,11 @@ jobs:
             python3 -m py_compile "$f"; echo "py_compile ok  $f"; n=$((n + 1))
           done < "$list"
           [ "$n" -gt 0 ] || { echo "no Python files found under tools/" >&2; exit 1; }
-      - name: test-orchestrator-guard.sh
-        run: bash tools/hooks/test-orchestrator-guard.sh
       - name: test-crew64-config.sh
         run: bash tools/test-crew64-config.sh
-      - name: Budget hook tests
-        run: python3 -I tools/hooks/test-crew64-budget.py
-      - name: ledger tests
-        run: bash tools/test-crew64-ledger.sh
       - name: test-bot-scripts.sh
         run: bash tools/bot/test-bot-scripts.sh
       - name: test-crew64-enable.sh
         run: bash tools/test-crew64-enable.sh
-      - name: test-orca-version-check.sh
-        run: bash tools/test-orca-version-check.sh
-      - name: check-ladder-docs.sh
-        run: bash tools/check-ladder-docs.sh
-      - name: test-check-ladder-docs.sh
-        run: bash tools/test-check-ladder-docs.sh
+      - name: test-ci-template.sh
+        run: bash tools/test-ci-template.sh

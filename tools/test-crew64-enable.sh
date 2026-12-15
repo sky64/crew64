@@ -5,8 +5,9 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENABLE="$ROOT/tools/crew64-enable.sh"
 DEFAULTS="$ROOT/config/crew64.defaults.json"
-EXAMPLE="$ROOT/config/examples/orca-solvela.json"
 TMP="$(mktemp -d)"; trap 'chmod -R u+rwx "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT   # a test makes a directory mode 000
+EXAMPLE="$TMP/example.json"   # a prepared config that differs from the defaults
+printf '{"version":1,"features":{"bot_identity":true},"platform":{"kind":"orca","hosts":{"box":{"hostnames":["box"],"dsh_profiles":{"0":"small"}}}}}\n' > "$EXAMPLE"
 ORCA_CALLS="$TMP/orca-calls"   # the stub records every call, so a test can prove Orca was not reached
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\necho "{}"\n' "$ORCA_CALLS" > "$TMP/orca-stub"; chmod +x "$TMP/orca-stub"
 export ORCA_CLI_COMMAND="$TMP/orca-stub"
@@ -326,7 +327,7 @@ out="$(bash "$ENABLE" "$R16" 2>&1)"; rc=$?
 # 7. per-machine default config: --config, then ${XDG_CONFIG_HOME:-$HOME/.config}/crew64/crew64.json,
 # then the shipped defaults (the no-machine-default case is test 1). Each case sets its own config home.
 machine_default() { mkdir -p "$1/crew64" && cp "$2" "$1/crew64/crew64.json"; }   # <config home> <source file>
-python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["limits"]["review_cycles"]=5; json.dump(d,open(sys.argv[2],"w"))' "$DEFAULTS" "$TMP/cfg-machine.json"
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["features"]["bot_identity"]=True; json.dump(d,open(sys.argv[2],"w"))' "$DEFAULTS" "$TMP/cfg-machine.json"
 XM="$TMP/xdg-machine"; machine_default "$XM" "$TMP/cfg-machine.json"; MD="$XM/crew64/crew64.json"
 M1="$TMP/m1"; newrepo "$M1"
 out="$(XDG_CONFIG_HOME="$XM" bash "$ENABLE" "$M1" 2>&1)"; rc=$?

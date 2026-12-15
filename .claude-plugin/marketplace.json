@@ -8,7 +8,7 @@
     {
       "name": "crew64",
       "source": "./",
-      "description": "Orchestrator-does-not-write development system for Orca projects"
+      "description": "A light development workflow for Orca projects"
     }
   ]
 }
