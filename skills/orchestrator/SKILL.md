@@ -12,6 +12,8 @@ You run the work in this repository. Its own AGENTS.md and CLAUDE.md say how to 
 - A bigger job: give it to a DeepSeek worker. Several independent jobs: one worker each, started together.
 - A question that only needs reading: answer it yourself or with a subagent.
 
+Use a specialist over a generalist. Before a job, look at the repository's `.claude/agents` and your skill list for one that fits the work (a language reviewer, a checks or deploy skill, a design agent). Run a fitting agent as a subagent, or load a fitting skill yourself. A DeepSeek worker cannot run agents, so name in its brief the skills it should load.
+
 ## A change, start to finish
 
 1. Make a worktree and work there, not in the main checkout: `orca worktree create --name <task> --parent-worktree active --setup skip --json`.
@@ -28,7 +30,7 @@ You run the work in this repository. Its own AGENTS.md and CLAUDE.md say how to 
 The host's entry under `platform.hosts` in `.claude/crew64.json` names the profile: use the last entry of `dsh_profiles`. No entry for this host: use `--agent claude --model claude-sonnet-5-5` on `worker-start` instead, and skip the terminal step.
 
 1. Once per session: `orca orchestration run-create --objective "<what this session is doing>"`.
-2. Write the brief to a file in the scratchpad: "You are the implementer", the goal, the files, the checks to run, and "leave your changes uncommitted".
+2. Write the brief to a file in the scratchpad: "You are the implementer", the goal, the files, the skills to load first, the checks to run, and "leave your changes uncommitted".
 3. `orca terminal create --worktree id:<id> --command 'dsh-tui --patch "$HOME/.dsh/patches/<profile>.yml" .' --json`
 4. `orca orchestration worker-start --terminal <handle> --worktree id:<id> --spec-file <brief> --json`, then end your turn. Orca wakes you when the worker reports. Do not poll.
 5. Read the diff, run the checks, and commit it yourself (the DeepSeek sandbox cannot commit in a worktree; never answer its approval prompt). If the work is wrong, send the worker one correction; if it is still wrong, finish it yourself.
