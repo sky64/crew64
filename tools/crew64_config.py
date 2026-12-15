@@ -1,73 +1,39 @@
 #!/usr/bin/env python3
-"""The single reader of .claude/crew64.json (decision 0005).
-
-Importable by the guard hook, callable as a CLI by the bot scripts and the
-orchestrator. Standard library only.
+"""The reader of .claude/crew64.json. Standard library only.
 
     python3 -I tools/crew64_config.py get <dotted.key>   value, or exit 1
     python3 -I tools/crew64_config.py get this_host      the platform.hosts key for this machine, or none
-                                       (features.<name>, limits.<name> and process.<name>
-                                       apply the fallbacks)
-    python3 -I tools/crew64_config.py status              one status line
     python3 -I tools/crew64_config.py check <path>        validate, exit 1 + reasons
 
-Rules:
-- The config is read from the MAIN checkout (parent of the git common dir),
-  never from a worktree's branch, and only when that checkout is registered
-  as crew64.trustedRoot in the user's GLOBAL git config (crew64-enable adds
-  it), so a worker cannot flip a switch on itself by editing git state.
-- Missing, unreadable, non-object or wrong-version files count as absent and
-  every reader falls back to the shipped defaults (fail closed for the guard).
-- Environment overrides CREW64_FEATURE_<NAME>=on|off beat the file;
-  ORCHESTRATOR_GUARD=off is an alias for the orchestrator_guard switch.
-- Limits (decision 0007): limits.<name> is an integer of at least 1.
-  CREW64_LIMIT_<NAME>=<n> beats the file when it parses as such; any other
-  value, in the environment or the file (booleans included), falls through
-  to the next source and finally to the shipped default.
-- Process ladder (decision 0009): process.default_mode is one of auto,
-  native, delegated; CREW64_PROCESS_MODE beats the file when, stripped and
-  lower-cased, it names a mode. process.native_max_files and
-  process.native_max_tool_calls are integers of at least 1, with no
-  environment override. Invalid values read as the shipped defaults.
-- Guard allowances (fix 22, 2026-12-01): guard.allow_paths lists absolute or
-  "~/" paths outside any repository that the orchestrator guard lets the file
-  write tools reach. "~" expands from the password database, never $HOME,
-  and there is no environment override: only the trusted file grants them.
-- Guard sync commands (decision 0014, 2026-12-14): guard.sync_commands is a
-  boolean, on when absent, that lets the orchestrator guard allow git fetch,
-  git pull --ff-only, git branch -d, git remote prune and git worktree prune
-  in the main checkout. No environment override. A value that is not a
-  boolean, or a guard that is not an object, reads as off; the guard also
-  reads off when the trusted config file exists but cannot be read.
+The file holds two switches and the machine list:
+
+    features.bot_identity            agents push and merge as the bot (default false)
+    features.native_worktree_access  crew64-enable lists the Orca worktree directory
+                                     in .claude/settings.local.json (default true)
+    platform.hosts                   per machine: hostnames, and the DeepSeek profile names
+    platform.worktree_root           where Orca puts worktrees
+
+Keys from older versions (model ladder, limits, guard, gateway, models) are
+accepted and ignored.
+
+The config is read from the MAIN checkout (parent of the git common dir),
+never from a worktree's branch, and only when that checkout is registered as
+crew64.trustedRoot in the user's GLOBAL git config (crew64-enable adds it), so
+a worker cannot switch the bot identity on for itself. A missing, unreadable
+or wrong-version file counts as absent and the shipped defaults apply.
+CREW64_FEATURE_<NAME>=on|off beats the file.
 """
 import json
 import os
-import pwd
 import socket
 import subprocess
 import sys
 
 CONFIG_REL = os.path.join(".claude", "crew64.json")
 VERSION = 1
-BOOL_FEATURES = (
-    "orchestrator_guard", "model_ladder", "bot_identity", "build_map", "scout64", "process_ladder",
-    "native_worktree_access",
-)
-# Switches added after the first release: a config without the key validates
-# and reads as the shipped default, so repos enabled earlier keep working.
-OPTIONAL_FEATURES = ("scout64", "process_ladder", "native_worktree_access")
-# Keys added after the first release outside features: absent reads as the
-# shipped default, and an absent models key is no deviation.
-OPTIONAL_KEYS = ("models.orchestrator", "platform.worktree_root")
-METERING_KINDS = ("none", "solvela", "openai-compatible")
+FEATURES = ("bot_identity", "native_worktree_access")
 ENV_PREFIX = "CREW64_FEATURE_"
-LIMITS = ("review_cycles",)
-LIMIT_ENV_PREFIX = "CREW64_LIMIT_"
-PROCESS_MODES = ("auto", "native", "delegated")
-PROCESS_LIMITS = ("native_max_files", "native_max_tool_calls")
-PROCESS_ENV = "CREW64_PROCESS_MODE"
 THIS_HOST_ENV = "CREW64_THIS_HOST"
-
 
 def _defaults_path() -> str:
     here = os.path.dirname(os.path.abspath(__file__))
@@ -184,111 +150,20 @@ def load_config(root):
         return None
     return data
 
-
-def _env_switch(name: str, env) -> object:
-    if name not in BOOL_FEATURES:
-        return None  # only boolean switches take an on/off override
-    raw = env.get(ENV_PREFIX + name.upper())
-    if raw is None and name == "orchestrator_guard":
-        legacy = env.get("ORCHESTRATOR_GUARD")
-        if legacy is not None and legacy.lower() == "off":
-            raw = "off"
-    if raw is None:
+def feature(cfg, name: str, env=None):
+    """Switch value: env override, then the file, then the shipped default."""
+    env = os.environ if env is None else env
+    if name not in FEATURES:
         return None
-    low = raw.strip().lower()
+    low = env.get(ENV_PREFIX + name.upper(), "").strip().lower()
     if low in ("on", "true", "1"):
         return True
     if low in ("off", "false", "0"):
         return False
-    return None
-
-
-def feature(cfg, name: str, env=None):
-    """Switch value: env override, then the file, then the shipped default."""
-    env = os.environ if env is None else env
-    from_env = _env_switch(name, env)
-    if from_env is not None:
-        return from_env
-    if isinstance(cfg, dict):
-        feats = cfg.get("features")
-        if isinstance(feats, dict) and name in feats:
-            value = feats[name]
-            # A value of the wrong type is a typo, not a switch: fall back to the
-            # default so the status line never reports what the hook will not enforce.
-            if name in BOOL_FEATURES and isinstance(value, bool):
-                return value
-            if name == "metering" and value in METERING_KINDS:
-                return value
+    feats = cfg.get("features") if isinstance(cfg, dict) else None
+    if isinstance(feats, dict) and isinstance(feats.get(name), bool):
+        return feats[name]
     return defaults()["features"].get(name)
-
-
-def _positive_int(value):
-    """value when it is an int (not a bool) of at least 1, else None."""
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value if value >= 1 else None
-
-
-def _env_limit(name: str, env):
-    raw = env.get(LIMIT_ENV_PREFIX + name.upper())
-    if raw is None:
-        return None
-    try:
-        return _positive_int(int(raw.strip()))
-    except ValueError:
-        return None
-
-
-def limit(cfg, name: str, env=None) -> int:
-    """Limit value: env override, then the file, then the shipped default.
-    Every source must be an integer of at least 1 or it is skipped."""
-    env = os.environ if env is None else env
-    from_env = _env_limit(name, env)
-    if from_env is not None:
-        return from_env
-    if isinstance(cfg, dict) and isinstance(cfg.get("limits"), dict):
-        from_file = _positive_int(cfg["limits"].get(name))
-        if from_file is not None:
-            return from_file
-    return defaults()["limits"][name]
-
-
-def _process_section(cfg) -> dict:
-    """The config's process object, or an empty dict when absent or not an object."""
-    section = cfg.get("process") if isinstance(cfg, dict) else None
-    return section if isinstance(section, dict) else {}
-
-
-def process_mode(cfg, env=None) -> str:
-    """Process mode: env override, then the file, then the shipped default.
-    Every source must name one of PROCESS_MODES or it is skipped."""
-    env = os.environ if env is None else env
-    raw = env.get(PROCESS_ENV)
-    if raw is not None and raw.strip().lower() in PROCESS_MODES:
-        return raw.strip().lower()
-    from_file = _process_section(cfg).get("default_mode")
-    if isinstance(from_file, str) and from_file in PROCESS_MODES:
-        return from_file
-    return defaults()["process"]["default_mode"]
-
-
-def process_limit(cfg, name: str) -> int:
-    """Native-mode threshold: the file value when it is an integer of at
-    least 1, else the shipped default. No environment override."""
-    from_file = _positive_int(_process_section(cfg).get(name))
-    if from_file is not None:
-        return from_file
-    return defaults()["process"][name]
-
-
-def _process_status(cfg) -> str:
-    if feature(cfg, "process_ladder") is not True:
-        return "process=off"
-    return (
-        f"process={process_mode(cfg)}"
-        f" max_files={process_limit(cfg, 'native_max_files')}"
-        f" max_calls={process_limit(cfg, 'native_max_tool_calls')}"
-    )
 
 
 def _short_host(name) -> str:
@@ -325,204 +200,37 @@ def this_host(cfg, env=None, hostname=None):
     return None
 
 
-def deviations(cfg: dict, base: dict):
-    """Dotted keys under models whose value differs from base."""
-    out = []
-
-    def walk(a, b, prefix):
-        if isinstance(a, dict) and isinstance(b, dict):
-            for key in sorted(set(a) | set(b)):
-                walk(a.get(key), b.get(key), f"{prefix}.{key}")
-        elif a is None and prefix in OPTIONAL_KEYS:
-            return
-        elif a != b:
-            out.append(prefix)
-
-    walk(cfg.get("models"), base.get("models"), "models")
-    return out
-
-
-def _onoff(value) -> str:
-    return "on" if value is True else "off"
-
-
-def status_line(cfg, cwd: str) -> str:
-    base = defaults()
-    root = trusted_root(cwd)
-    if root and cfg is not None:
-        path = config_path(root)
-    else:
-        path = "none"
-        candidate = candidate_root(cwd)
-        if candidate and not root and os.path.exists(config_path(candidate)):
-            path = "untrusted:" + config_path(candidate)
-    eff = cfg if isinstance(cfg, dict) else base
-    platform = eff.get("platform", {}) if isinstance(eff.get("platform"), dict) else {}
-    gateway = eff.get("gateway", {}) if isinstance(eff.get("gateway"), dict) else {}
-    hosts = platform.get("hosts") if isinstance(platform.get("hosts"), dict) else {}
-    devs = deviations(eff, base) if cfg is not None else []
-    models = "defaults" if not devs else "deviates: " + ",".join(devs)
-    return (
-        f"crew64: config={path}"
-        f" guard={_onoff(feature(cfg, 'orchestrator_guard'))}"
-        f" ladder={_onoff(feature(cfg, 'model_ladder'))}"
-        f" bot={_onoff(feature(cfg, 'bot_identity'))}"
-        f" metering={feature(cfg, 'metering')}"
-        f" build_map={_onoff(feature(cfg, 'build_map'))}"
-        f" review_cycles={limit(cfg, 'review_cycles')}"
-        f" scout64={_onoff(feature(cfg, 'scout64'))}"
-        f" {_process_status(cfg)}"
-        f" platform={platform.get('kind', 'orca')}"
-        f" hosts={','.join(sorted(hosts)) if hosts else 'none'}"
-        f" this_host={this_host(cfg) or 'none'}"
-        f" gateway={gateway.get('kind', 'none')}"
-        f" models={models}"
-    )
-
-
-def _allow_path_problem(entry):
-    """Why a guard.allow_paths entry is invalid, or None. Shape only: the guard
-    itself refuses an entry that lies inside a repository."""
-    if not isinstance(entry, str) or not (entry.startswith("/") or entry.startswith("~/")):
-        return "must be an absolute path or start with ~/"
-    if ".." in entry.split("/"):
-        return "must not contain a .. segment"
-    if "//" in entry:
-        return "must not contain an empty segment (//)"
-    rest = entry[2:] if entry.startswith("~/") else entry
-    if all(part in ("", ".") for part in rest.split("/")):
-        return "must name a directory below / or ~, not the root or the home itself"
-    return None
-
-
-def allow_paths(cfg, home=None) -> list:
-    """guard.allow_paths from a trusted config: normalized absolute paths, "~/"
-    expanded from the password database (home is for the unit test). Invalid
-    entries are dropped; no config or a bad shape gives []."""
-    section = cfg.get("guard") if isinstance(cfg, dict) else None
-    entries = section.get("allow_paths") if isinstance(section, dict) else None
-    if not isinstance(entries, list):
-        return []
-    home = pwd.getpwuid(os.getuid()).pw_dir if home is None else home
-    out = []
-    for entry in entries:
-        if _allow_path_problem(entry) is not None:
-            continue
-        if entry.startswith("~/"):
-            # Joined as text, never os.path.join: an absolute suffix must not
-            # discard the home prefix (Codex review of PR 51, P2).
-            path = os.path.normpath(home.rstrip("/") + "/" + entry[2:])
-            if not path.startswith(os.path.normpath(home).rstrip("/") + "/"):
-                continue
-        else:
-            path = os.path.normpath(entry)
-        out.append(path)
-    return out
-
-
-def sync_commands(cfg) -> bool:
-    """guard.sync_commands from a parsed config (decision 0014). No config,
-    no guard section or no key: the shipped default, on. A guard that is not
-    an object or a value that is not a boolean: off (fail closed)."""
-    if not isinstance(cfg, dict) or "guard" not in cfg:
-        return True
-    section = cfg["guard"]
-    if not isinstance(section, dict):
-        return False
-    if "sync_commands" not in section:
-        return True
-    value = section["sync_commands"]
-    return value if isinstance(value, bool) else False
-
-
 def check(data) -> list:
     """Problems with a parsed config; empty list means valid."""
-    problems = []
     if not isinstance(data, dict):
         return ["config is not a JSON object"]
+    problems = []
     if data.get("version") != VERSION:
         problems.append(f"version must be {VERSION}")
-    feats = data.get("features")
+    feats = data.get("features", {})
     if not isinstance(feats, dict):
         problems.append("features must be an object")
     else:
-        for name in BOOL_FEATURES:
-            if name in OPTIONAL_FEATURES and name not in feats:
-                continue
-            if not isinstance(feats.get(name), bool):
+        for name in FEATURES:
+            if name in feats and not isinstance(feats[name], bool):
                 problems.append(f"features.{name} must be true or false")
-        if feats.get("metering") not in METERING_KINDS:
-            problems.append(f"features.metering must be one of {', '.join(METERING_KINDS)}")
-    if "limits" in data:
-        limits = data.get("limits")
-        if not isinstance(limits, dict):
-            problems.append("limits must be an object")
-        else:
-            for name in LIMITS:
-                if _positive_int(limits.get(name)) is None:
-                    problems.append(f"limits.{name} must be an integer of at least 1")
-    if "process" in data:
-        process = data.get("process")
-        if not isinstance(process, dict):
-            problems.append("process must be an object")
-        else:
-            mode = process.get("default_mode")
-            if not isinstance(mode, str) or mode not in PROCESS_MODES:
-                problems.append(f"process.default_mode must be one of {', '.join(PROCESS_MODES)}")
-            for name in PROCESS_LIMITS:
-                if _positive_int(process.get(name)) is None:
-                    problems.append(f"process.{name} must be an integer of at least 1")
-    platform = data.get("platform")
-    if not isinstance(platform, dict) or not isinstance(platform.get("kind"), str):
-        problems.append("platform.kind must be a string")
-    elif not isinstance(platform.get("hosts"), dict):
+    platform = data.get("platform", {})
+    if not isinstance(platform, dict):
+        problems.append("platform must be an object")
+        return problems
+    hosts = platform.get("hosts", {})
+    if not isinstance(hosts, dict):
         problems.append("platform.hosts must be an object")
     else:
-        for key, entry in sorted(platform["hosts"].items()):
+        for key, entry in sorted(hosts.items()):
             if not isinstance(entry, dict):
                 problems.append(f"platform.hosts.{key} must be an object")
             elif "hostnames" in entry and not _valid_hostnames(entry["hostnames"]):
                 problems.append(f"platform.hosts.{key}.hostnames must be a list of host names")
-    if isinstance(platform, dict) and "worktree_root" in platform:
+    if "worktree_root" in platform:
         root = platform["worktree_root"]
         if not (isinstance(root, str) and root.strip()):
             problems.append("platform.worktree_root must be a path")
-    if "guard" in data:
-        guard = data.get("guard")
-        if not isinstance(guard, dict):
-            problems.append("guard must be an object")
-        else:
-            if "allow_paths" in guard:
-                entries = guard["allow_paths"]
-                if not isinstance(entries, list):
-                    problems.append("guard.allow_paths must be a list of paths")
-                else:
-                    for i, entry in enumerate(entries):
-                        why = _allow_path_problem(entry)
-                        if why:
-                            problems.append(f"guard.allow_paths[{i}] {why}")
-            if "sync_commands" in guard and not isinstance(guard["sync_commands"], bool):
-                problems.append("guard.sync_commands must be true or false")
-    gateway = data.get("gateway")
-    if not isinstance(gateway, dict) or gateway.get("kind") not in METERING_KINDS:
-        problems.append(f"gateway.kind must be one of {', '.join(METERING_KINDS)}")
-    models = data.get("models")
-    if not isinstance(models, dict):
-        problems.append("models must be an object")
-    else:
-        if "orchestrator" in models:
-            oid = models["orchestrator"]
-            if not (isinstance(oid, str) and oid.strip()):
-                problems.append("models.orchestrator must be a model id")
-        for role in ("research", "claude_implementer"):
-            ids = models.get(role)
-            if not (isinstance(ids, list) and len(ids) == 3 and all(isinstance(i, str) for i in ids)):
-                problems.append(f"models.{role} must be a list of three model ids")
-        codex = models.get("codex_reviewer")
-        if not isinstance(codex, dict) or not isinstance(codex.get("model"), str):
-            problems.append("models.codex_reviewer.model must be a string")
-        elif not (isinstance(codex.get("effort"), list) and len(codex["effort"]) == 3):
-            problems.append("models.codex_reviewer.effort must be a list of three levels")
     return problems
 
 
@@ -531,8 +239,6 @@ def _get(data: dict, dotted: str):
     for part in dotted.split("."):
         if isinstance(node, dict) and part in node:
             node = node[part]
-        elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
-            node = node[int(part)]
         else:
             raise KeyError(dotted)
     return node
@@ -550,17 +256,12 @@ def _print_value(value) -> None:
 
 
 def cli(argv) -> int:
-    if len(argv) < 1:
-        sys.stderr.write(__doc__)
-        return 2
-    cmd = argv[0]
-    cwd = os.getcwd()
-    if cmd == "status":
-        print(status_line(load_config(trusted_root(cwd)), cwd))
-        return 0
-    if cmd == "get" and len(argv) == 2:
+    if len(argv) == 2 and argv[0] == "get":
         key = argv[1]
-        cfg = load_config(trusted_root(cwd))
+        cfg = load_config(trusted_root(os.getcwd()))
+        if key == "this_host":
+            _print_value(this_host(cfg) or "none")
+            return 0
         if key.startswith("features."):
             value = feature(cfg, key[len("features."):])
             if value is None:
@@ -568,39 +269,15 @@ def cli(argv) -> int:
                 return 1
             _print_value(value)
             return 0
-        if key.startswith("limits."):
-            name = key[len("limits."):]
-            if name not in LIMITS:
-                sys.stderr.write(f"crew64_config: unknown limit {key}\n")
-                return 1
-            _print_value(limit(cfg, name))
-            return 0
-        if key == "this_host":
-            _print_value(this_host(cfg) or "none")
-            return 0
-        if key.startswith("process."):
-            name = key[len("process."):]
-            if name == "default_mode":
-                _print_value(process_mode(cfg))
-            elif name in PROCESS_LIMITS:
-                _print_value(process_limit(cfg, name))
-            else:
-                sys.stderr.write(f"crew64_config: unknown process key {key}\n")
-                return 1
-            return 0
-        try:
+        for source in (cfg, defaults()):
             try:
-                value = _get(cfg if cfg is not None else defaults(), key)
+                _print_value(_get(source if source is not None else {}, key))
+                return 0
             except KeyError:
-                if key not in OPTIONAL_KEYS:
-                    raise
-                value = _get(defaults(), key)
-            _print_value(value)
-        except KeyError:
-            sys.stderr.write(f"crew64_config: no such key {key}\n")
-            return 1
-        return 0
-    if cmd == "check" and len(argv) == 2:
+                continue
+        sys.stderr.write(f"crew64_config: no such key {key}\n")
+        return 1
+    if len(argv) == 2 and argv[0] == "check":
         try:
             with open(argv[1], encoding="utf-8") as fh:
                 data = json.load(fh)

@@ -1,7 +1,7 @@
 {
   "name": "crew64",
-  "version": "0.15.1",
-  "description": "Orchestrator-does-not-write development system: write guard hook, orchestrator skill, and role templates for Orca projects",
+  "version": "1.0.0",
+  "description": "A light development workflow for Orca projects: one orchestrator skill and a bot identity for pushes and merges",
   "author": {
     "name": "sky64"
   },

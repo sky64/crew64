@@ -2,8 +2,7 @@
 # Enable the crew64 plugin in a repository, write its config, and register it with Orca.
 # usage: crew64-enable.sh [/path/to/repo] [--config <prepared crew64.json>] [--no-commit] [--no-skill] [--ci] [--no-ci]
 #
-# Run by path from a human or unharnessed session (the orchestrator guard
-# would deny its writes). Steps: merge the plugin into .claude/settings.json;
+# Steps: merge the plugin into .claude/settings.json;
 # write .claude/crew64.json (an existing file is never overwritten) from the
 # first of: --config; the per-machine default
 # ${XDG_CONFIG_HOME:-$HOME/.config}/crew64/crew64.json, when it exists;
@@ -17,7 +16,7 @@
 # .claude/settings.local.json (features.native_worktree_access); add a starter
 # CI workflow (job ci) with .github/ci.sh on a first enable or with --ci,
 # never overwriting existing files, and print without running the
-# branch-protection command that makes ci and codex-review required checks (the
+# branch-protection command that makes ci a required check (the
 # owner runs it); commit the written files unless --no-commit. Also installs or
 # refreshes the user-level /harness-enable wrapper skill under $HOME/.claude
 # so every machine forwards to this script (--no-skill skips). Idempotent.
@@ -186,8 +185,8 @@ else
   cp "$defaults" "$config_dst"; echo "config: written from defaults"; config_written=1
 fi
 
-# 1c. register the main checkout as a trusted root (decision 0005): the hook and
-# the reader honour .claude/crew64.json only for roots listed here.
+# 1c. register the main checkout as a trusted root (decision 0005): the
+# reader honours .claude/crew64.json only for roots listed here.
 # Decision 0006: a registration made under the old key moves to the new one.
 if git config --global --get-all aidev.trustedRoot 2>/dev/null | grep -qxF -- "$repo"; then
   # Exact, literal match of every duplicate; other aidev.* keys are left alone.
@@ -202,10 +201,9 @@ else
 fi
 
 # 1d. Native worktree access (features.native_worktree_access, platform.worktree_root).
-# The orchestrator guard decides by the session's working directory, and Claude
-# Code keeps a `cd` only inside the session's working directories, so a native
-# task can move into its Orca worktree only when that directory is listed in
-# permissions.additionalDirectories. The path is machine-specific, so it goes in
+# Claude Code keeps a `cd` only inside the session's working directories, so the
+# orchestrator can move into its Orca worktree only when that directory is listed
+# in permissions.additionalDirectories. The path is machine-specific, so it goes in
 # the untracked .claude/settings.local.json, which is kept out of git through
 # .git/info/exclude when nothing ignores it already. Read after 1c: the reader
 # trusts this repo's config only once it is registered.
@@ -431,7 +429,7 @@ fi
 
 # 4. Commit
 # Repositories often gitignore .claude (public and upstream-tracking repos). An
-# ignored file is written and used, since the hook and the reader read the
+# ignored file is written and used, since the reader reads the
 # working copy, but it cannot be committed; report it and commit the rest.
 files=(); ignored=()
 for f in .claude/settings.json .claude/crew64.json CLAUDE.md; do
@@ -485,8 +483,8 @@ else
     echo "commit: skipped (--no-commit); nothing staged"
   fi
 fi
-# Branch protection is the owner's decision: the command that makes `ci` and
-# `codex-review` required checks on the default branch is printed, never run.
+# Branch protection is the owner's decision: the command that makes `ci` a
+# required check on the default branch is printed, never run.
 if [ "$ci_hint" = 1 ]; then
   origin_url="$(git -C "$repo" remote get-url origin 2>/dev/null || true)"
   gh_slug=""
@@ -505,20 +503,20 @@ if [ "$ci_hint" = 1 ]; then
   esac
   if [ -n "$gh_slug" ]; then gh_target="$gh_slug"; else gh_target="<owner>/<repo>"; fi
   echo
-  echo "To make \`ci\` and \`codex-review\` required checks on \`$ci_branch\` (an owner decision), run this once:"
+  echo "To make \`ci\` a required check on \`$ci_branch\` (optional, an owner decision), run this once:"
   [ -n "$gh_slug" ] || echo "No github.com remote named origin was found; fill in the owner and repository."
   cat <<BLOCK
 gh api -X PUT repos/$gh_target/branches/$ci_branch/protection --input - <<'EOF'
 {
-  "required_status_checks": {"strict": false, "contexts": ["ci", "codex-review"]},
+  "required_status_checks": {"strict": false, "contexts": ["ci"]},
   "enforce_admins": false,
   "required_pull_request_reviews": null,
   "restrictions": null
 }
 EOF
 Pushing a commit that adds files under .github/workflows/ needs a token with the workflow scope; if the bot token lacks it, push that commit with the owner's own login.
-GitHub refuses branch protection (and rulesets) on a private repository on the free plan (HTTP 403 'Upgrade to GitHub Pro or make this repository public'); in that case the merge gate rests on the harness's own ci + codex-review check and the orchestrator reports the missing protection as a gap.
+GitHub refuses branch protection (and rulesets) on a private repository on the free plan (HTTP 403 'Upgrade to GitHub Pro or make this repository public'); in that case nothing enforces the check and the orchestrator waits for it itself.
 BLOCK
 fi
 echo
-echo "The plugin applies once this folder is trusted in Claude Code. Edit .claude/crew64.json to turn features on or off (docs/05-delegation.md). Orca's per-repo setup script is a UI setting; check it before creating worktrees with setup enabled."
+echo "The plugin applies once this folder is trusted in Claude Code. Edit .claude/crew64.json to turn the bot identity on or off and to name this machine's DeepSeek profiles. Orca's per-repo setup script is a UI setting; check it before creating worktrees with setup enabled."
