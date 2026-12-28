@@ -19,7 +19,8 @@
 # branch-protection command that makes ci a required check (the
 # owner runs it); commit the written files unless --no-commit. Also installs or
 # refreshes the user-level /harness-enable wrapper skill under $HOME/.claude
-# so every machine forwards to this script (--no-skill skips). Idempotent.
+# so every machine forwards to this script (--no-skill skips). Last, installs
+# the plugin for the repository with the Claude Code CLI. Idempotent.
 set -euo pipefail
 
 plugin_root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -483,6 +484,22 @@ else
     echo "commit: skipped (--no-commit); nothing staged"
   fi
 fi
+# 5. Install the plugin for this repository. The settings entry alone does not
+# load it: Claude Code loads a project plugin only once it has an install record
+# for the repository (its worktrees share that record), and without one the
+# orchestrator skill is unknown. Runs after the commit so a failure here leaves
+# nothing half written. A machine without the Claude Code CLI gets the command.
+install_cmd="claude plugin install crew64@crew64 --scope project"
+install_failed=0
+claude_bin="${CLAUDE_CLI_COMMAND:-claude}"
+if ! command -v "$claude_bin" >/dev/null 2>&1; then
+  echo "plugin: Claude Code CLI not found; run \`$install_cmd\` in $repo on a machine that has it"
+elif (cd "$repo" && timeout 120 "$claude_bin" plugin install crew64@crew64 --scope project >/dev/null 2>&1); then
+  echo "plugin: installed for this repository"
+else
+  echo "crew64-enable: the plugin install failed; run \`$install_cmd\` in $repo. Everything else is done." >&2
+  install_failed=1
+fi
 # Branch protection is the owner's decision: the command that makes `ci` a
 # required check on the default branch is printed, never run.
 if [ "$ci_hint" = 1 ]; then
@@ -519,4 +536,5 @@ GitHub refuses branch protection (and rulesets) on a private repository on the f
 BLOCK
 fi
 echo
-echo "The plugin applies once this folder is trusted in Claude Code. Edit .claude/crew64.json to turn the bot identity on or off and to name this machine's DeepSeek profiles. Orca's per-repo setup script is a UI setting; check it before creating worktrees with setup enabled."
+echo "New Claude Code sessions in this repository load the plugin. Edit .claude/crew64.json to turn the bot identity on or off and to name this machine's DeepSeek profiles. Orca's per-repo setup script is a UI setting; check it before creating worktrees with setup enabled."
+[ "$install_failed" = 0 ] || exit 1

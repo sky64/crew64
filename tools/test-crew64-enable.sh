@@ -11,6 +11,9 @@ printf '{"version":1,"features":{"bot_identity":true},"platform":{"kind":"orca",
 ORCA_CALLS="$TMP/orca-calls"   # the stub records every call, so a test can prove Orca was not reached
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\necho "{}"\n' "$ORCA_CALLS" > "$TMP/orca-stub"; chmod +x "$TMP/orca-stub"
 export ORCA_CLI_COMMAND="$TMP/orca-stub"
+CLAUDE_CALLS="$TMP/claude-calls"   # the stub records the directory and arguments of every call; the real CLI is never run
+printf '#!/usr/bin/env bash\nprintf "%%s|%%s\\n" "$PWD" "$*" >> "%s"\n' "$CLAUDE_CALLS" > "$TMP/claude-stub"; chmod +x "$TMP/claude-stub"
+export CLAUDE_CLI_COMMAND="$TMP/claude-stub"
 export GIT_CONFIG_GLOBAL="$TMP/gitconfig"; : > "$GIT_CONFIG_GLOBAL"
 export XDG_CONFIG_HOME="$TMP/xdg"   # the user's own git ignore file must not leak in
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@x GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@x
@@ -31,6 +34,8 @@ grep -q 'crew64:orchestrator' "$R/CLAUDE.md" && ok "CLAUDE.md has the orchestrat
 [ "$(git -C "$R" log -1 --format=%s)" = "chore: enable crew64 plugin" ] && ok "committed" || bad "commit message: $(git -C "$R" log -1 --format=%s)"
 git -C "$R" ls-files --error-unmatch .claude/crew64.json >/dev/null 2>&1 && ok "config file is tracked" || bad "config not tracked"
 [ "$(git config --global --get-all crew64.trustedRoot | grep -c -x "$R")" = 1 ] && ok "repo registered once as a trusted root in the global git config" || bad "trustedRoot registration: $(git config --global --get-all crew64.trustedRoot)"
+
+grep -qxF "$R|plugin install crew64@crew64 --scope project" "$CLAUDE_CALLS" && case "$out" in *"plugin: installed"*) true;; *) false;; esac && ok "the plugin is installed for the repository, from the repository" || bad "plugin install: calls=$(cat "$CLAUDE_CALLS" 2>/dev/null) out=$(echo "$out" | grep plugin)"
 
 # 2. second run: idempotent
 before="$(sums "$R")"; n1="$(git -C "$R" rev-list --count HEAD)"
@@ -72,6 +77,15 @@ R8="$TMP/r8"; newrepo "$R8"
 printf '#!/usr/bin/env bash\ncase "$*" in *"repo show"*) exit 7;; *"repo add"*) exit 7;; esac\necho "{}"\n' > "$TMP/orca-fail"; chmod +x "$TMP/orca-fail"
 out="$(ORCA_CLI_COMMAND="$TMP/orca-fail" bash "$ENABLE" "$R8" 2>&1)"; rc=$?
 [ "$rc" = 1 ] && case "$out" in *orca*) true;; *) false;; esac && ok "failed Orca registration → exit 1 naming orca" || bad "orca failure: rc=$rc out=$(echo "$out" | tail -2)"
+
+# 5e2. a failed plugin install is a failure after the commit; a missing Claude CLI is a note
+R8b="$TMP/r8b"; newrepo "$R8b"
+printf '#!/usr/bin/env bash\nexit 3\n' > "$TMP/claude-fail"; chmod +x "$TMP/claude-fail"
+out="$(CLAUDE_CLI_COMMAND="$TMP/claude-fail" bash "$ENABLE" "$R8b" 2>&1)"; rc=$?
+[ "$rc" = 1 ] && [ "$(git -C "$R8b" log -1 --format=%s)" = "chore: enable crew64 plugin" ] && case "$out" in *"claude plugin install crew64@crew64 --scope project"*) true;; *) false;; esac && ok "failed plugin install → exit 1 naming the command, files already committed" || bad "plugin install failure: rc=$rc out=$(echo "$out" | tail -2)"
+R8c="$TMP/r8c"; newrepo "$R8c"
+out="$(CLAUDE_CLI_COMMAND="$TMP/no-such-claude" bash "$ENABLE" "$R8c" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && case "$out" in *"plugin: Claude Code CLI not found"*"claude plugin install crew64@crew64 --scope project"*) true;; *) false;; esac && ok "missing Claude CLI → exit 0 with the command to run later" || bad "missing claude: rc=$rc out=$(echo "$out" | tail -2)"
 
 # 5f. only a main checkout may be registered as a trusted root: a linked
 # worktree is refused, and a subdirectory registers the real toplevel.
