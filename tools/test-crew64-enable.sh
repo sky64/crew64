@@ -83,6 +83,12 @@ R8b="$TMP/r8b"; newrepo "$R8b"
 printf '#!/usr/bin/env bash\nexit 3\n' > "$TMP/claude-fail"; chmod +x "$TMP/claude-fail"
 out="$(CLAUDE_CLI_COMMAND="$TMP/claude-fail" bash "$ENABLE" "$R8b" 2>&1)"; rc=$?
 [ "$rc" = 1 ] && [ "$(git -C "$R8b" log -1 --format=%s)" = "chore: enable crew64 plugin" ] && case "$out" in *"claude plugin install crew64@crew64 --scope project"*) true;; *) false;; esac && ok "failed plugin install → exit 1 naming the command, files already committed" || bad "plugin install failure: rc=$rc out=$(echo "$out" | tail -2)"
+case "$out" in *"claude plugin marketplace add sky64/crew64"*) ok "failed plugin install names the marketplace command too";; *) bad "install failure lacks the marketplace command: $(echo "$out" | tail -2)";; esac
+# a machine with no crew64 marketplace: the install refuses until it is registered
+R8d="$TMP/r8d"; newrepo "$R8d"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\ncase "$*" in "plugin marketplace add sky64/crew64") : > "%s";; "plugin install"*) [ -e "%s" ] || { echo "No marketplace by that name has been added" >&2; exit 1; };; esac\n' "$TMP/fresh-calls" "$TMP/fresh-registered" "$TMP/fresh-registered" > "$TMP/claude-fresh"; chmod +x "$TMP/claude-fresh"
+out="$(CLAUDE_CLI_COMMAND="$TMP/claude-fresh" bash "$ENABLE" "$R8d" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(tr '\n' ';' < "$TMP/fresh-calls")" = "plugin install crew64@crew64 --scope project;plugin marketplace add sky64/crew64;plugin install crew64@crew64 --scope project;" ] && case "$out" in *"plugin: installed"*) true;; *) false;; esac && ok "fresh machine: the marketplace is registered, then the install succeeds" || bad "fresh machine: rc=$rc calls=$(tr '\n' ';' < "$TMP/fresh-calls" 2>/dev/null) out=$(echo "$out" | tail -2)"
 R8c="$TMP/r8c"; newrepo "$R8c"
 out="$(CLAUDE_CLI_COMMAND="$TMP/no-such-claude" bash "$ENABLE" "$R8c" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && case "$out" in *"plugin: Claude Code CLI not found"*"claude plugin install crew64@crew64 --scope project"*) true;; *) false;; esac && ok "missing Claude CLI → exit 0 with the command to run later" || bad "missing claude: rc=$rc out=$(echo "$out" | tail -2)"
