@@ -14,7 +14,7 @@ The whole workflow is one page: [skills/orchestrator/SKILL.md](skills/orchestrat
    bash <this repo>/tools/crew64-enable.sh /path/to/your/repo
    ```
 
-   It turns the plugin on in `.claude/settings.json`, writes `.claude/crew64.json`, adds the orchestrator line to `CLAUDE.md`, registers the repository with Orca, adds a starter CI workflow on a first enable, and commits. It also installs the `/harness-enable` skill, a wrapper for this script.
+   It turns the plugin on in `.claude/settings.json`, writes `.claude/crew64.json`, adds the orchestrator line to `CLAUDE.md`, registers the repository with Orca, adds a starter CI workflow on a first enable, commits, and installs the plugin for the repository. It also installs the `/harness-enable` skill, a wrapper for this script.
 
 2. Optional, once per machine, for a bot account that pushes and merges:
 
