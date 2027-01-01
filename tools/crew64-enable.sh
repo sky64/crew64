@@ -19,7 +19,8 @@
 # branch-protection command that makes ci a required check (the
 # owner runs it); commit the written files unless --no-commit. Also installs or
 # refreshes the user-level /harness-enable wrapper skill under $HOME/.claude
-# so every machine forwards to this script (--no-skill skips). Last, installs
+# so every machine forwards to this script, and links crew64-orchestrate into
+# ~/.local/bin (--no-skill skips both). Last, installs
 # the plugin for the repository with the Claude Code CLI. Idempotent.
 set -euo pipefail
 
@@ -135,6 +136,18 @@ PY
     else
       echo "skill: skipped (could not write $skill_dir)"
     fi
+  fi
+fi
+
+# 0c. crew64-orchestrate on PATH, linked the way install-bot-identity.sh links
+# gh-bot. The physical path, so a directory symlink alias cannot go stale.
+# Skipped with the wrapper (--no-skill).
+if [ "$skill" = 1 ]; then
+  launcher="$(cd "$plugin_root" && pwd -P)/tools/crew64-orchestrate"
+  if mkdir -p "$HOME/.local/bin" 2>/dev/null && ln -sfn "$launcher" "$HOME/.local/bin/crew64-orchestrate" 2>/dev/null; then
+    echo "launcher: linked $HOME/.local/bin/crew64-orchestrate"
+  else
+    echo "launcher: skipped ($HOME/.local/bin is not writable)"
   fi
 fi
 

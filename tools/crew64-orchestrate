@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Start a crew64 orchestrator session in a repository's main checkout.
+# usage: crew64-orchestrate <repository path or Orca name> <request>
+#
+# An existing directory is looked up in Orca by the path of its main checkout,
+# so a worktree or a subdirectory works; anything else is taken as the
+# repository's name in Orca. Orca gives the repo id and the main checkout, and
+# `orca agent launch` starts Claude there with a prompt that loads the
+# crew64:orchestrator skill and carries the request. crew64-enable.sh links
+# this script into ~/.local/bin.
+set -euo pipefail
+case "${1:-}" in -h|--help) sed -n '2,3p' "$0"; exit 0 ;; esac
+if [ $# -lt 2 ] || [ -z "$1" ]; then
+  echo "crew64-orchestrate: a repository and a request are both required" >&2
+  sed -n '3p' "$0" >&2
+  exit 2
+fi
+target="$1"; shift
+request="$*"
+case "$request" in
+  *[![:space:]]*) ;;
+  *) echo "crew64-orchestrate: the request is empty" >&2; exit 2 ;;
+esac
+
+# The same choice crew64-enable.sh makes: outside an Orca terminal a bare
+# `orca` may be another program.
+if [ -n "${ORCA_CLI_COMMAND:-}" ]; then orca_bin="$ORCA_CLI_COMMAND"
+elif [ -n "${ORCA_TERMINAL_HANDLE:-}" ]; then orca_bin="orca"
+else orca_bin="orca-ide"; fi
+
+if [ -d "$target" ]; then
+  dir="$(cd "$target" && pwd -P)"
+  # The first entry of the worktree list is the main checkout.
+  main="$(git -C "$dir" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p' || true)"
+  selector="path:${main:-$dir}"
+else
+  selector="name:$target"
+fi
+
+if ! shown="$(timeout 20 "$orca_bin" repo show --repo "$selector" --json 2>/dev/null)"; then
+  echo "crew64-orchestrate: Orca has no repository for $selector (command: $orca_bin; is Orca running, and is the repository registered? crew64-enable.sh registers one)" >&2
+  exit 1
+fi
+if ! worktree="$(printf '%s' "$shown" | python3 -I -c '
+import json, sys
+repo = json.load(sys.stdin)["result"]["repo"]
+print("id:%s::%s" % (repo["id"], repo["path"]))' 2>/dev/null)"; then
+  echo "crew64-orchestrate: could not read the repo id and path from \`$orca_bin repo show\`" >&2
+  exit 1
+fi
+
+prompt="Use the crew64:orchestrator skill and run this job in this repository.
+
+$request"
+exec "$orca_bin" agent launch --agent claude --worktree "$worktree" --prompt "$prompt"

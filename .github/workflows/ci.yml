@@ -58,3 +58,5 @@ jobs:
         run: bash tools/test-crew64-enable.sh
       - name: test-ci-template.sh
         run: bash tools/test-ci-template.sh
+      - name: test-crew64-orchestrate.sh
+        run: bash tools/test-crew64-orchestrate.sh

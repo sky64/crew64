@@ -27,7 +27,7 @@ Use a specialist over a generalist. Before a job, look at the repository's `.cla
 
 ## A DeepSeek worker
 
-The host's entry under `platform.hosts` in `.claude/crew64.json` names the profile: use the last entry of `dsh_profiles`. No entry for this host: use `--agent claude --model claude-sonnet-5-5` on `worker-start` instead, and skip the terminal step.
+The host's entry under `platform.hosts` in `.claude/crew64.json` names the profile: use the last entry of `dsh_profiles`. No entry for this host, or the DeepSeek worker fails to start or stops on a balance or sign-in error: use `--agent claude --model sonnet` on `worker-start` instead, and skip the terminal step.
 
 1. Once per session: `orca orchestration run-create --objective "<what this session is doing>"`.
 2. Write the brief to a file in the scratchpad: "You are the implementer", the goal, the files, the skills to load first, the checks to run, and "leave your changes uncommitted".

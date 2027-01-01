@@ -196,6 +196,9 @@ out="$(HOME="$TMP/nohome" bash "$ENABLE" "$R22" --no-skill 2>&1)"; rc=$?
 mkdir -p "$TMP/ro"; chmod 500 "$TMP/ro"
 out="$(HOME="$TMP/ro" bash "$ENABLE" "$R22" 2>&1)"; rc=$?; chmod 700 "$TMP/ro"
 [ "$rc" = 0 ] && case "$out" in *"skill: skipped ("*) true;; *) false;; esac && ok "unwritable HOME: wrapper skipped, run succeeds" || bad "ro HOME: rc=$rc out=$(echo "$out" | grep skill)"
+case "$out" in *"launcher: skipped ("*) ok "unwritable HOME: the launcher link is skipped";; *) bad "ro HOME launcher: $(echo "$out" | grep launcher)";; esac
+[ "$(readlink -f "$H/.local/bin/crew64-orchestrate" 2>/dev/null)" = "$(readlink -f "$ROOT/tools/crew64-orchestrate")" ] && [ -x "$H/.local/bin/crew64-orchestrate" ] && ok "crew64-orchestrate is linked into ~/.local/bin" || bad "launcher link: $(ls -l "$H/.local/bin" 2>&1)"
+[ ! -e "$TMP/nohome/.local" ] && ok "--no-skill skips the launcher link" || bad "--no-skill linked the launcher"
 
 # 5j. (Codex cycle 1) the wrapper renders the canonical script path literally: a plugin
 # path with sed and shell metacharacters, and a plugin reached through a directory symlink.
