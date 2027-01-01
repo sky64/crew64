@@ -24,7 +24,7 @@ The whole workflow is one page: [skills/orchestrator/SKILL.md](skills/orchestrat
 
    Then set `features.bot_identity` to `true` in the repositories that use it.
 
-3. Start a Claude session in the repository and ask it to orchestrate.
+3. Start a Claude session in the repository and ask it to orchestrate, or run `crew64-orchestrate <repository path or Orca name> "<request>"` from any terminal (the enable script links it into `~/.local/bin`).
 
 ## Config
 

@@ -18,6 +18,7 @@ Runtime floor: Python 3.13+ and bash on Linux. CI (job `ci`) runs these on every
 - `bash tools/bot/test-bot-scripts.sh`
 - `bash tools/test-crew64-enable.sh`
 - `bash tools/test-ci-template.sh`
+- `bash tools/test-crew64-orchestrate.sh`
 
 Run `claude plugin validate .` locally when plugin files change.
 
@@ -29,5 +30,6 @@ Run `claude plugin validate .` locally when plugin files change.
 | `skills/plan-tooling/SKILL.md` | Picks the skills and tools a plan should name |
 | `tools/crew64-enable.sh` | Enables the plugin in a repository |
 | `tools/crew64_config.py` | Reads `.claude/crew64.json` |
+| `tools/crew64-orchestrate` | Starts an orchestrator session in a repository |
 | `tools/bot/` | Bot identity: `gh-bot`, the git credential helper, the installer |
 | `config/` | Default config and the starter CI files |
